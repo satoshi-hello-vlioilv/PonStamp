@@ -2,7 +2,7 @@
 //!
 //! どれも `Stateful<Div>`・`Div` を返すので、呼ぶ側が `.on_click(…)`・`.tooltip(…)` などを足す。
 
-use crate::theme::{fs, mono_font, pal, u};
+use crate::theme::{fs, pal, u};
 use gpui::prelude::*;
 use gpui::{anchored, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, SharedString, Stateful, Window};
 
@@ -217,9 +217,4 @@ pub fn menu_item(id: impl Into<ElementId>, text: impl Into<SharedString>, off: b
             d
         }
     }
-}
-
-/// 等幅の字（アドレス・書式）。
-pub fn mono(text: impl Into<SharedString>) -> Div {
-    div().font_family(mono_font()).text_size(u(fs::SM)).child(text.into())
 }

@@ -47,13 +47,6 @@ impl Demo {
         d
     }
 
-    /// 取り込んだ新しい版がある状態。
-    pub fn update_ready(version: &str, next: &str) -> Demo {
-        let d = Demo::new(version);
-        d.state.lock().unwrap()["update"] = json!({"state": "ready", "current": version, "ready": next, "direction": "up"});
-        d
-    }
-
     fn note(&self, s: String) {
         self.log.lock().unwrap().push(s);
     }

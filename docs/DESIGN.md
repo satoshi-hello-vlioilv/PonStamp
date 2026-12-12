@@ -10,11 +10,10 @@
 | 画面と窓 | `ui/`（`ponstamp-ui`。GPUI・gpui-component） | 画面（`shell`＝画面全体・`panel`＝左の入力・`stage`＝真ん中の印と大きさと風合い・`rail`＝登録した印・`dialogs`・`settings`）。外との窓口は `api.rs` の `Backend`（本物の窓 `exe/backend.rs` と撮影・試験の `demo.rs` が同じ画面を使う）。exe（`exe/`）: 窓・通知領域の常駐・1 つだけ起動・保存（解像度つき PNG）・クリップボード・Windows 起動時の常駐・ショートカット・配布と更新・自己診断 |
 | 道具 | `tools/`（`ps-tools`） | `cargo tools <命令>`: 配る ZIP（`build`・`notes`）・版の記録（`release`）・更新の通し（`verify`）・採点（`score`）・Windows 向けの確かめ（`wincheck`）・自己診断の結果（`selftest`） |
 
-- 2.0.0 で、Web の画面（HTML・CSS・JS を Tauri の WebView に埋め込む形）から GPUI（GPU で描く Rust 製の画面）へ作り替えた。
-  WebView2 の準備が要らず、Python・Node も使わない（配る物は exe 1 つ。作る・確かめるのも Rust だけ）
+- 画面は GPUI（GPU で描く Rust 製）。WebView の準備は要らず、Python・Node も使わない（配る物は exe 1 つ。作る・確かめるのも Rust だけ）
 - 画面は `Backend`（`ui/src/api.rs`）だけを通して外と話す。撮影（`ui/examples/shoot.rs`）は `Demo` に窓の答え（版・常駐・更新・配布）を入れ、その状態の画面を
   本物と同じ描き方（GPUI の `HeadlessAppContext`・Vulkan の lavapipe）で撮る。画面の大きさは全体の倍率 `u()` 1 つで決める
-- 印影は Rust で描く（`core/src/stamp`）。1.5 までの JavaScript の描き方と同じ配置の計算・同じ乱数（mulberry32）で、かすれの模様も同じ
+- 印影は Rust で描く（`core/src/stamp`）。かすれの模様は乱数（mulberry32）の種で決まり、同じ設定なら同じ形になる
 - ほかの OS（Linux）では、字体は fontdb が探す（日本語の字体が要る。CI は `fonts-ipafont`）。Windows は游ゴシック・MS 明朝などを使う
 
 ### Rust の中の分け方
@@ -91,11 +90,10 @@ LotScope と同じ形（入口 → 版ごとの写し）。
 
 ## 5. 保存とクリップボード（解像度）
 
-Web の画面（1.5 まで）の canvas が作る PNG には解像度が無かった。Rust で描く 2.0 でも、書き出しで解像度を書く決まりは同じ。PNG には解像度が無く、Word などは 96 dpi と見なす（600 dpi・10.5mm の 248px が 65.6mm になる）。そこで:
+描いただけの PNG には解像度が無く、Word などは 96 dpi と見なす（600 dpi・10.5mm の 248px が 65.6mm になる）。そこで:
 
 - 保存: Rust が PNG の `IHDR` の直後に `pHYs`（1 m あたりの点）を書く（前の `pHYs` は外す）。自己診断が書いた PNG を読み戻して確かめる
 - コピー（Windows）: 登録した形「PNG」（透明・`pHYs` つき）と `CF_DIBV5`（BGRA・下から上・`XPelsPerMeter` つき。まったく透明な画素は白）を置く。
-  （1.5 までは WebView の `navigator.clipboard` が画像を作り直して解像度を落とすので使わなかった）
 - 各 Office アプリが貼り付けのとき、どちらの形のどの解像度を読むかは確かめていない（README に書いた）。利用者が確かめられるよう、
   幅 50mm のものさし（`core/src/ruler.rs`。1mm ごとの目盛り・白地）を印と同じ道でコピー・保存できる。`core` の試験が、解像度ごとの画素の数と
   目盛りの位置（どの線も半画素以内）を確かめる

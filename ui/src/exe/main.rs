@@ -8,7 +8,6 @@
 //! 起動の流れ（LotScope と同じ形。update.rs）:
 //!   配る入口・共有の exe → この PC の app\ へ写して入口を開く → 入口は版ごとの写し desktop\<印>\ へ渡す →
 //!   写しが窓として動く（起動の最初に取り込み済みの版へ入れ替え・置き場を確かめる。入れ替えたら開き直す）
-//! 版 1.5 までは画面を WebView（Tauri）で描いていた。版 2 から画面も exe の中（Rust・GPUI）にある。WebView も、ポートも要らない。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

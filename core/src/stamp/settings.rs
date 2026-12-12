@@ -4,7 +4,7 @@
 //! 読むときは前の版の merge と同じ決まり: 既定の項目のうち、型が合う物だけを採り、足りない物・合わない物は既定のまま。
 
 use super::datefmt::legacy_tpl;
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 use serde_json::{json, Map, Value};
 
 /// 印の種類。
@@ -295,11 +295,7 @@ impl Settings {
         today
     }
 
-    /// 印に書く日付の字（今日は実際の今日）。
-    pub fn date_text(&self) -> String {
-        self.date_text_on(Local::now().date_naive())
-    }
-
+    /// 印に書く日付の字。
     pub fn date_text_on(&self, today: NaiveDate) -> String {
         super::datefmt::format_date(&self.date_tpl, self.stamp_date(today))
     }
