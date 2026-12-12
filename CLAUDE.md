@@ -54,7 +54,7 @@ PONSTAMP_LOCAL_ROOT=$(mktemp -d) PONSTAMP_SELFTEST=/tmp/st.json xvfb-run -a dbus
   手元で通った物が CI で落ちるため）。上げるときは手元と CI を一緒に上げる。
 - 配る物（`app/`・`core/`・`ui/`）の中身を変えたら、版を上げて記録する: `app/version.json` の `version` を上げ、`changelog` の先頭に 1 件足し、
   `cargo tools release --release`（まだ配っていない版を直しただけなら `--amend`）。版を上げ忘れると `tools/src/release.rs` の試験が止める。
-- 窓（GPUI）を Linux で作る・動かすには次が要る: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libxcb1-dev libx11-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config fonts-ipafont xvfb dbus-x11`。
+- 窓（GPUI）を Linux で作る・動かすには次が要る: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libxcb1-dev libx11-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config fonts-ipafont xvfb dbus-x11 llvm`（`llvm` は Windows 向けの確かめで gpui が使う `llvm-rc`）。
   日本語の字体（`fonts-ipafont`）が無いと印影を測れない。
 - Windows だけのコード（`#[cfg(windows)]`）は Linux の確かめではコンパイルされない。変えたときは `cargo tools wincheck` を通す
   （GPUI は Linux から Windows 向けに組めるので、窓全体を Windows 向けに clippy する）。本物の確かめは Windows の CI（`desktop.yml`）。

@@ -1,0 +1,49 @@
+{
+  "title": "画面と窓を Web（Tauri）から GPUI で作り直す（1.5.0 → 2.0.0）",
+  "rule": "2026-10-17",
+  "evaluator": "4 回目の採点者（案も前 3 回の採点も作っていない別の者）。scratchpad/r6（1728・1536・1280 の全状態）と r6first を自分で撮り Read で開いた: 1728 の start、1536 の start・date・edited・menu・settings・distribution・history・check・square、1280 の start・date・large・settings・name・datecustom、r6first の start 2 枚。字体は IPA の太字欠けとして減点しない。",
+  "rounds": [],
+  "built": {
+    "name": "作った後（2.0.0・GPUI）",
+    "images": "/tmp/claude-0/s/856547258508/scratchpad/r6・r6first（直した後）、before・before1280（作る前 1.5.0）",
+    "baseline": {
+      "score": {
+        "order": 8,
+        "chunk": 9,
+        "hierarchy": 8,
+        "visual": 8,
+        "steps": 9,
+        "effortless": 9,
+        "intuitive": 8,
+        "form": 8,
+        "place": 9,
+        "layout": 8,
+        "tone": 8
+      },
+      "minus": [
+        {
+          "kind": "wrap",
+          "where": "before1280/large-light-1280x720.png（文字 110%）: コピー・PNG保存の行から「保存フォルダ」が 2 段目に落ち、下のリンクが「→ / 大きさを確かめる」と 2 行に折れる"
+        }
+      ],
+      "seen": "前（1.5.0・Web）。スライダーは印の右の「大きさと風合い」に 1 枚にまとまり、入力の列は印の文字・日付・見た目だけ。履歴・設定・配布はどの大きさでも折り返して全部読める。1280 の 110% だけ下の行が折れる。"
+    },
+    "result": {
+      "score": {
+        "order": 8,
+        "chunk": 9,
+        "hierarchy": 8,
+        "visual": 8,
+        "steps": 9,
+        "effortless": 8,
+        "intuitive": 8,
+        "form": 8,
+        "place": 8,
+        "layout": 8,
+        "tone": 8
+      },
+      "minus": [],
+      "seen": "直った所: 1280（文字 125%）の large で、コピー・PNG保存・フォルダが 1 段に収まり、寸法・説明・リンクも各 1〜2 行で折れ・見切れ・重なりが無い（large-1280）。印の大きさの入力は「大きさ(mm)」の箱に 10.5 が切れずに入る。1280 の通常の画面の説明は 2 行で孤立した末尾が無い。r6first の start 2 枚（帯つき）も崩れ無し。1536 の date・edited（「上書き」ボタン・知らせ）・menu・settings・distribution・history・check・square、1280 の settings・name・datecustom（自分で書く欄）にも切れ・重なり・字の折れ無し。減点は無し。残る弱い所（減点せず項目の点で見た）: (1) 狭い幅（1280・125%）だけ言葉が短くなる（「印の大きさ」→「大きさ(mm)」、「保存フォルダ」→「フォルダ」、リンクが「大きさが違うとき → 確かめる」、目盛りの数と Ctrl+Enter の表示が消える）ので、幅で言葉と手がかりが変わり、統一感（言葉）と視覚化が少し落ちる。(2) 1728 の左の説明が 5 行目に「す。」だけ孤立する。(3) 1280・125% では印のプレビューが小さい（約 310px）。(4) 入力の列の下が大きく空く（前と同じ）。(5) 1280 の注記「Excel·Word へ Ctrl+V」は 1536 の「などで」と言い回しが違う。"
+    }
+  }
+}
