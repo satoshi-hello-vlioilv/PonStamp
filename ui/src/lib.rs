@@ -1,4 +1,4 @@
-//! PonStamp の画面（GPUI）。版 1.5 までの WebView（app/ の HTML・JS・CSS）を Rust に移していく物。
+//! PonStamp の画面（GPUI）。
 //!
 //! 窓（exe）と撮影の道具（examples/shoot.rs）が同じ画面を使う。
 //!   - theme: 色と文字の決まり

@@ -2,8 +2,7 @@
 //!
 //! 2 つの形で置く: ① 登録した形「PNG」（透明を保つ。Office・ブラウザなどが読む。解像度 pHYs つき）
 //! ② CF_DIBV5（透明つきのビットマップ。PNG を読まない貼り付け先向け。解像度つき・まったく透明な所は白）。
-//! WebView の navigator.clipboard は画像を作り直すので解像度が落ちる。そのため Windows では Rust が直に置く。
-//! ほかの OS では置かない（画面がブラウザの仕組みで置く）。
+//! ほかの OS では置かない（Ok(false)。画面の側が汎用のクリップボードに置く）。
 
 /// 置けたら Ok(true)。この OS では置かない（画面が置く）なら Ok(false)。
 pub fn put(png: &[u8], dib: &[u8]) -> Result<bool, String> {

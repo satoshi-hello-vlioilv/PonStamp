@@ -10,8 +10,8 @@ use crate::widgets::{btn_primary_small, btn_quiet, btn_small, tip};
 use gpui::prelude::*;
 use gpui::Focusable;
 use gpui::{
-    div, rgb, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent, RenderImage,
-    Task, Window,
+    div, rgb, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent, RenderImage, Task,
+    Window,
 };
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
@@ -127,8 +127,6 @@ const SL_TEXT: usize = 1;
 const SL_BORDER: usize = 2;
 const SL_BOLD: usize = 3;
 const SL_KASURE: usize = 4;
-#[allow(dead_code)]
-const SL_TILT: usize = 5;
 
 fn text_input(window: &mut Window, cx: &mut Context<MainView>, placeholder: &str) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.to_string()))
@@ -1170,9 +1168,4 @@ impl MainView {
         self.st = st;
         cx.notify();
     }
-}
-
-/// App から作るときの入口（lib.rs）。
-pub fn new_view(window: &mut Window, cx: &mut App) -> Entity<MainView> {
-    cx.new(|cx| MainView::new(window, cx))
 }
