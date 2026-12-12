@@ -1,13 +1,13 @@
 //! 1 つだけ起動する。2 つ目に開かれた窓は、先に開いている窓に頼み事（前に出す・右クリックのメニューからのコピー）を伝えて、すぐに閉じる。
 //!
 //! 作業場所（この PC の %LOCALAPPDATA%\PonStamp。試しは PONSTAMP_LOCAL_ROOT）の run\instance.lock を、開いている間だけ排他で握る。
-//! 握れなければ 2 つ目。頼みは run\wake に書き（1 行目は頼んだ時刻・2 行目は頼み事）、1 つ目は窓の見回りでその更新に気づいて窓を前に出す。
+//! 握れなければ 2 つ目。頼みは run\wake に書き（1 行目は頼んだ時刻・2 行目は頼み事）、1 つ目は窓の見回りでその中身の変化に気づいて窓を前に出す。
 //! ポートも名前付きの管も使わない（プロキシ・権限・古いサーバーの残りに左右されない）。握りは窓が終われば OS が外す（落ちても残らない）。
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// この窓が握っている印（終わる前に手放す。終わり際の後始末が長引いても、次に開く窓を止めない）。
 static HELD: Mutex<Option<Instance>> = Mutex::new(None);
@@ -16,15 +16,16 @@ static HELD: Mutex<Option<Instance>> = Mutex::new(None);
 pub struct Instance {
     _lock: File,
     wake: PathBuf,
-    seen: Option<SystemTime>,
+    /// 前に読んだ頼みの中身（更新時刻は粗い〈Windows は十数ミリ秒〉ので、続けて 2 回頼まれても気づけるよう、中身で比べる）
+    seen: Option<String>,
 }
 
 fn run_dir(root: &Path) -> PathBuf {
     root.join("run")
 }
 
-fn stamp(p: &Path) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+fn read_wake(p: &Path) -> Option<String> {
+    std::fs::read_to_string(p).ok()
 }
 
 /// 握る。→ Some: 1 つ目（握った）・None: ほかの窓が開いている
@@ -35,7 +36,7 @@ pub fn acquire(root: &Path) -> Result<Option<Instance>, String> {
     match f.try_lock() {
         Ok(()) => {
             let wake = dir.join("wake");
-            let seen = stamp(&wake);
+            let seen = read_wake(&wake);
             Ok(Some(Instance { _lock: f, wake, seen }))
         }
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -80,13 +81,13 @@ pub fn wake(root: &Path, request: &str) {
 impl Instance {
     /// 前の見回りの後に頼まれたか（頼み事を返す）。
     pub fn woken(&mut self) -> Option<String> {
-        let now = stamp(&self.wake);
-        if now.is_some() && now != self.seen {
-            self.seen = now;
-            let body = std::fs::read_to_string(&self.wake).unwrap_or_default();
-            return Some(body.lines().nth(1).unwrap_or("").to_string());
+        let now = read_wake(&self.wake)?;
+        if self.seen.as_deref() == Some(now.as_str()) {
+            return None;
         }
-        None
+        let request = now.lines().nth(1).unwrap_or("").to_string();
+        self.seen = Some(now);
+        Some(request)
     }
 }
 
