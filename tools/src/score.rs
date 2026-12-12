@@ -14,7 +14,6 @@
 //! ```
 //! "baseline" は比べるための今の画面（順位に入れない）。"built" は決めた案を作った後の本物の画面の採点。
 //! "applies": "決めた採点のファイル名" … ほかの比較で決めた形を当てただけのとき（"rounds" は空。今と作った後だけを採点する）。
-//! 案の値が 7 つの数の並び（list）のファイルは、旧い決まり（7 基準）の記録として読む（判定はしない）。
 //!
 //! 点: 加点（4 分類・11 項目を 0〜10・重みを掛けて 100 点満点）から、減点（見つけた所ごと）を引く。
 //! 決め方: 1 回 5 案以上。1 位が合格点以上なら決める（同じ点なら重い分類の点が高い方）。合格点は回によらず 80 点（"rule": "2026-10-17"）。
@@ -53,19 +52,12 @@ pub const DEDUCTIONS: &[(&str, &str, u32)] = &[
     ("color_only", "色だけで区別している", 2),
 ];
 
-/// 決まり: 回ごとの合格点（最後の値が以降も続く）と、採点に渡す前の自分の確かめが要るか。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rule {
-    pub pass: &'static [u32],
-    pub self_check: bool,
-}
-pub const RULE_OLD: Rule = Rule { pass: &[95, 90, 80], self_check: false }; // "rule" が無いファイル
-pub const RULE_NOW: Rule = Rule { pass: &[80], self_check: true }; // 2026-10-17: 回によらず 80 点・渡す前に自分で画像を見る
+/// 合格点（回によらず一律。CLAUDE.md の決まり）と、決まりの名前
+pub const PASS_MARK: u32 = 80;
 pub const CURRENT_RULE: &str = "2026-10-17";
 pub const MIN_PROPOSALS: usize = 5;
 pub const MIN_NEW: usize = 3;
 pub const MAX_ROUNDS: usize = 3;
-const LEGACY_WEIGHTS: [f64; 7] = [20.0, 15.0, 15.0, 15.0, 15.0, 10.0, 10.0];
 
 fn deduction(kind: &str) -> Option<(&'static str, u32)> {
     DEDUCTIONS.iter().find(|(k, _, _)| *k == kind).map(|(_, n, p)| (*n, *p))
@@ -100,19 +92,13 @@ pub fn minus(entry: &Value) -> Result<f64, String> {
     Ok(total as f64)
 }
 
-/// 加点 − 減点（0〜100 点）。旧い決まりの記録（数の並び）は重みで足すだけ
+/// 加点 − 減点（0〜100 点）
 pub fn total(entry: &Value) -> Result<f64, String> {
-    if let Some(list) = entry.as_array() {
-        return Ok(round1(LEGACY_WEIGHTS.iter().zip(list).map(|(w, s)| w * s.as_f64().unwrap_or(0.0) / 10.0).sum()));
-    }
     Ok(round1((plus(entry)? - minus(entry)?).max(0.0)))
 }
 
 /// 分類ごとの加点（重い分類の順）。同じ点のときの並べ替えに使う
 pub fn group_points(entry: &Value) -> Vec<f64> {
-    if let Some(list) = entry.as_array() {
-        return list.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
-    }
     GROUPS
         .iter()
         .map(|g| CRITERIA.iter().filter(|c| c.0 == *g).map(|c| c.3 as f64 * entry["score"][c.1].as_f64().unwrap_or(0.0) / 10.0).sum())
@@ -136,23 +122,16 @@ pub fn rank(proposals: &serde_json::Map<String, Value>) -> Result<Vec<Row>, Stri
     Ok(rows)
 }
 
-/// ファイルの決まり（"rule" が無ければ前の決まり）
-pub fn rule_of(data: &Value) -> Result<Rule, String> {
+/// 採点のファイルの決まり（"rule"）が今のものか
+fn check_rule(data: &Value) -> Result<(), String> {
     match data.get("rule").and_then(Value::as_str) {
-        None => Ok(RULE_OLD),
-        Some(CURRENT_RULE) => Ok(RULE_NOW),
-        Some("2026-10") => Ok(RULE_OLD),
-        Some(other) => Err(format!("決まりの名前が無い: {other}（2026-10・{CURRENT_RULE} のどれか）")),
+        Some(CURRENT_RULE) => Ok(()),
+        other => Err(format!("\"rule\" は {CURRENT_RULE} に（いま {other:?}）")),
     }
 }
 
-/// i 回目（0 から）の合格点
-pub fn pass_mark(i: usize, rule: Rule) -> u32 {
-    rule.pass[i.min(rule.pass.len() - 1)]
-}
-
 /// 回の組み方が決まりどおりか（違えば理由の文）。before: 前の回までに出た案の名前
-fn check_round(i: usize, rnd: &Value, before: &[String], rule: Rule) -> Option<String> {
+fn check_round(i: usize, rnd: &Value, before: &[String]) -> Option<String> {
     let proposals = rnd["proposals"].as_object().cloned().unwrap_or_default();
     if proposals.len() < MIN_PROPOSALS {
         return Some(format!("案は {MIN_PROPOSALS} 案以上（いま {} 案）", proposals.len()));
@@ -161,7 +140,7 @@ fn check_round(i: usize, rnd: &Value, before: &[String], rule: Rule) -> Option<S
     if !blind.is_empty() {
         return Some(format!("画像で見えたこと（seen）が無い案: {}", blind.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("・")));
     }
-    if rule.self_check && rnd["self_check"].as_str().unwrap_or("").trim().is_empty() {
+    if rnd["self_check"].as_str().unwrap_or("").trim().is_empty() {
         return Some("採点に渡す前に、案を作った者が自分で画像を見て確かめたこと（self_check）が無い".into());
     }
     let new = proposals.keys().filter(|n| !before.contains(n)).count();
@@ -171,38 +150,34 @@ fn check_round(i: usize, rnd: &Value, before: &[String], rule: Rule) -> Option<S
     None
 }
 
-/// 回を順に判定する。→ ("選ぶ" | "届かずに選ぶ" | "出し直す" | "記録" | "当てた" | "直す", 名前, 順位)
+/// 回を順に判定する。→ ("選ぶ" | "届かずに選ぶ" | "出し直す" | "当てた" | "直す", 名前, 順位)
 pub fn decide(data: &Value) -> Result<(&'static str, String, Vec<Row>), String> {
     if let Some(applies) = data.get("applies").and_then(Value::as_str) {
         let built = &data["built"];
         let t = if built["result"].is_object() { total(&built["result"])? } else { 0.0 };
-        let mark = *rule_of(data)?.pass.last().unwrap() as f64;
+        let mark = PASS_MARK as f64;
         let kind = if t >= mark { "当てた" } else { "直す" };
         return Ok((kind, applies.to_string(), vec![(t, built["name"].as_str().unwrap_or("").to_string(), built["result"].clone())]));
     }
     let rounds = data["rounds"].as_array().cloned().unwrap_or_default();
-    if rounds.iter().any(|r| r["proposals"].as_object().is_some_and(|p| p.values().any(Value::is_array))) {
-        let rows = rank(rounds.last().unwrap()["proposals"].as_object().unwrap())?;
-        return Ok(("記録", rows[0].1.clone(), rows));
-    }
     if data["evaluator"].as_str().unwrap_or("").is_empty() {
         return Err("採点した者（evaluator）が無い。採点は、案を作った者ではない別のエージェントが、自分で撮った画像を見て付ける".into());
     }
     if rounds.len() > MAX_ROUNDS {
         return Err(format!("回は {MAX_ROUNDS} 回まで（{MAX_ROUNDS} 回目で必ず決める。いま {} 回）", rounds.len()));
     }
-    let rule = rule_of(data)?;
+    check_rule(data)?;
     let mut before: Vec<String> = vec![];
     let mut last = vec![];
     for (i, rnd) in rounds.iter().enumerate() {
         let name = rnd["name"].as_str().unwrap_or("");
-        if let Some(problem) = check_round(i, rnd, &before, rule) {
+        if let Some(problem) = check_round(i, rnd, &before) {
             return Err(format!("{name}: {problem}"));
         }
         let rows = rank(rnd["proposals"].as_object().unwrap())?;
-        if rows[0].0 >= pass_mark(i, rule) as f64 {
+        if rows[0].0 >= PASS_MARK as f64 {
             if i < rounds.len() - 1 {
-                return Err(format!("{name} で {} 点に届いて決まっているのに、後の回がある", pass_mark(i, rule)));
+                return Err(format!("{name} で {} 点に届いて決まっているのに、後の回がある", PASS_MARK));
             }
             return Ok(("選ぶ", rows[0].1.clone(), rows));
         }
@@ -218,9 +193,6 @@ pub fn decide(data: &Value) -> Result<(&'static str, String, Vec<Row>), String> 
 
 /// 1 案の点の内訳（分類ごとの加点と減点）
 pub fn describe(entry: &Value) -> String {
-    if entry.is_array() {
-        return entry.to_string();
-    }
     let parts: Vec<String> = GROUPS.iter().zip(group_points(entry)).map(|(g, p)| format!("{g} {p:.1}")).collect();
     let cuts: Vec<String> = entry["minus"]
         .as_array()
@@ -245,29 +217,12 @@ pub fn report(file: &Path, data: &Value) -> Result<String, String> {
         return report_applied(file, data, o);
     }
     let (kind, who, rows) = decide(data)?;
-    if kind == "記録" {
-        o.push("（旧い決まり〈7 基準・80 点・7 案〉の記録。いまの決まりでは判定しない）".into());
-        o.extend(rows.iter().map(|(t, n, _)| format!("  {n:16} {t:5.1}")));
-        o.push(format!("→ 記録の 1 位: {who}"));
-        return Ok(o.join("\n"));
-    }
     o.push(format!("採点: {}", s(&data["evaluator"])));
-    let rule = rule_of(data)?;
-    let when = if rule.pass.len() == 1 {
-        format!("回によらず {}", rule.pass[0])
-    } else {
-        format!(
-            "{} 点（以降も {}）",
-            rule.pass.iter().enumerate().map(|(i, p)| format!("{} 回目 {p}", i + 1)).collect::<Vec<_>>().join("・"),
-            rule.pass.last().unwrap()
-        )
-    };
     o.push(format!(
-        "決めてよい点 {when} 点・1 回 {MIN_PROPOSALS} 案以上・{MAX_ROUNDS} 回まで{}",
-        if rule.self_check { "・渡す前に自分で画像を確かめる" } else { "（前の決まり）" }
+        "決めてよい点 {PASS_MARK} 点（回によらず）・1 回 {MIN_PROPOSALS} 案以上・{MAX_ROUNDS} 回まで・渡す前に自分で画像を確かめる"
     ));
     let rounds = data["rounds"].as_array().cloned().unwrap_or_default();
-    let mark = pass_mark(rounds.len().saturating_sub(1), rule);
+    let mark = PASS_MARK;
     for rnd in &rounds {
         let n = rnd["proposals"].as_object().map(|p| p.len()).unwrap_or(0);
         o.push(format!(
@@ -295,7 +250,7 @@ pub fn report(file: &Path, data: &Value) -> Result<String, String> {
         _ => o.push(format!(
             "→ まだ選ばない（1 位 {top:.1} 点 < この回の合格点 {mark} 点。次の回は {} 点）。低い項目と減点を見直し、案出しからやり直す\
              （{MIN_PROPOSALS} 案以上・新しい案 {MIN_NEW} 案以上）。採点はまた別のエージェントが、撮り直した画像で付ける",
-            pass_mark(rounds.len(), rule)
+            PASS_MARK
         )),
     }
     if let Some(built) = data.get("built").filter(|b| b["result"].is_object()) {
@@ -326,7 +281,7 @@ fn report_applied(file: &Path, data: &Value, mut o: Vec<String>) -> Result<Strin
         return Err(format!("{} はまだ決まっていない（{kind}）", s(&data["applies"])));
     }
     o.push(format!("採点: {}\n当てた形: {} で決めた {who}（{:.1} 点）", s(&data["evaluator"]), s(&data["applies"]), rows[0].0));
-    let mark = *rule_of(data)?.pass.last().unwrap();
+    let mark = PASS_MARK;
     for (name, e) in data["baseline"].as_object().into_iter().flatten() {
         o.push(format!("  （{name}）\n      {:5.1} 点  {}\n      見えたこと: {}", total(e)?, describe(e), s(&e["seen"])));
     }
@@ -368,12 +323,6 @@ mod tests {
     fn data(rounds: &[Value]) -> Value {
         json!({"title": "試し", "rule": CURRENT_RULE, "evaluator": "別のエージェント", "rounds": rounds})
     }
-    /// 前の決まり（"rule" が無いファイル。1 回目 95・2 回目 90・3 回目から 80 点）
-    fn old(rounds: &[Value]) -> Value {
-        let mut d = data(rounds);
-        d.as_object_mut().unwrap().remove("rule");
-        d
-    }
     fn kind(d: &Value) -> &'static str {
         decide(d).unwrap().0
     }
@@ -386,12 +335,10 @@ mod tests {
         assert_eq!(CRITERIA.iter().map(|c| c.3).sum::<u32>(), 100, "加点は 100 点満点");
         assert_eq!(GROUPS, ["わかりやすさ", "使いやすさ", "統一感", "美しさ"], "CLAUDE.md の 4 分類");
         assert_eq!(
-            (RULE_NOW.pass, MIN_PROPOSALS, MIN_NEW, MAX_ROUNDS),
-            (&[80u32][..], 5, 3, 3),
+            (PASS_MARK, MIN_PROPOSALS, MIN_NEW, MAX_ROUNDS),
+            (80u32, 5, 3, 3),
             "CLAUDE.md の合格点（回によらず 80）・5 案以上・新しい案 3 案・3 回"
         );
-        assert_eq!((0..5).map(|i| pass_mark(i, RULE_NOW)).collect::<Vec<_>>(), [80; 5], "どの回も 80 点");
-        assert_eq!((0..5).map(|i| pass_mark(i, RULE_OLD)).collect::<Vec<_>>(), [95, 90, 80, 80, 80], "前の決まり: 3 回目から先は 80 点");
         assert_eq!(total(&e(10.0)).unwrap(), 100.0);
         assert_eq!(total(&entry(10.0, &["cut", "wrap"], &[])).unwrap(), 92.0, "見切れ −5・折り返し −3");
         assert_eq!(total(&entry(0.0, &["lost"], &[])).unwrap(), 0.0, "0 点より下にはしない");
@@ -413,46 +360,15 @@ mod tests {
         assert!(decide(&two).unwrap_err().contains("80 点に届いて決まっている"));
     }
 
-    /// いまの決まり: 採点に渡す前に、案を作った者が自分で画像を確かめたこと（self_check）が要る。前の決まりの記録には要らない
+    /// いまの決まり: 採点に渡す前に、案を作った者が自分で画像を確かめたこと（self_check）が要る
     #[test]
     fn self_check_before_scoring() {
         let mut r = round("1 回目", &[e(9.0), e(8.0), e(7.0), e(6.0), e(5.0)], ABC);
         r.as_object_mut().unwrap().remove("self_check");
         assert!(decide(&data(std::slice::from_ref(&r))).unwrap_err().contains("self_check"));
-        assert_eq!(kind(&old(std::slice::from_ref(&r))), "出し直す", "前の決まりは 95 点");
         let mut bad = data(&[r]);
         bad["rule"] = json!("なし");
-        assert!(decide(&bad).unwrap_err().contains("決まりの名前"));
-    }
-
-    #[test]
-    fn old_rule_below_95_starts_over_with_new_proposals() {
-        let one = round("1 回目", &[e(9.0), e(8.0), e(7.0), e(6.0), e(5.0)], ABC);
-        let d = old(std::slice::from_ref(&one));
-        assert_eq!((kind(&d), who(&d).as_str()), ("出し直す", "A"), "前の決まりでは 90 点では決めない");
-        // やり直しは新しい案を 3 案以上。前の案を 3 案持ち越して新しい案が 2 案では足りない
-        let two = round("2 回目", &[e(9.0), e(8.0), e(7.0), e(10.0), e(9.0)], &["A", "B", "C", "X", "Y"]);
-        assert!(decide(&old(&[one.clone(), two])).unwrap_err().contains("新しい案を 3 案以上"));
-        let two = round("2 回目", &[e(9.0), e(10.0), e(9.0), e(8.0), e(7.0)], &["A", "X", "Y", "Z", "W"]);
-        let d = old(&[one, two]);
-        assert_eq!((kind(&d), who(&d).as_str()), ("選ぶ", "X"));
-    }
-
-    /// 前の決まり: 合格点は回で下がる（1 回目 95 点・2 回目 90 点・3 回目 80 点）
-    #[test]
-    fn old_rule_pass_mark_eases_by_round() {
-        let one = round("1 回目", &[e(9.0), e(8.0), e(7.0), e(6.0), e(5.0)], ABC);
-        let names = ["A", "V", "W", "X", "Y"];
-        let two = round("2 回目", &[e(8.0), e(9.0), e(7.0), e(6.0), e(5.0)], &names);
-        let d = old(&[one.clone(), two]);
-        assert_eq!((kind(&d), who(&d).as_str()), ("選ぶ", "V"), "2 回目は 90 点で決める（1 回目なら決めない点）");
-        let two = round("2 回目", &[e(8.0), entry(8.0, &[], &[("form", 9.0)]), e(7.0), e(6.0), e(5.0)], &names);
-        assert_eq!(kind(&old(&[one.clone(), two.clone()])), "出し直す", "2 回目の 89 点では決めない");
-        let three = round("3 回目", &[e(8.0), e(7.0), e(7.0), e(6.0), e(5.0)], &["P", "Q", "R", "S", "T"]);
-        let d = old(&[one.clone(), two, three.clone()]);
-        assert_eq!((kind(&d), who(&d).as_str()), ("選ぶ", "P"), "3 回目は 80 点で決める");
-        let early = round("2 回目", &[e(9.0), e(8.0), e(7.0), e(6.0), e(5.0)], &names);
-        assert!(decide(&old(&[one, early, three])).unwrap_err().contains("90 点に届いて決まっている"));
+        assert!(decide(&bad).unwrap_err().contains("\"rule\""));
     }
 
     #[test]
@@ -504,7 +420,7 @@ mod tests {
         assert_eq!(kind(&d), "直す");
     }
 
-    /// これまでの採点のファイル（旧い決まりの記録も）がすべて読める
+    /// これまでの採点のファイルがすべて読める
     #[test]
     fn records_in_the_repo_are_read() {
         let dir = crate::repo::root().join("tools").join("ui-proposals");
@@ -514,7 +430,7 @@ mod tests {
             if p.extension().is_some_and(|x| x == "json") {
                 let d = crate::repo::read_json(&p).unwrap();
                 let k = decide(&d).unwrap_or_else(|e| panic!("{}: {e}", p.display())).0;
-                assert!(["記録", "選ぶ", "届かずに選ぶ", "出し直す", "当てた"].contains(&k), "{}", p.display());
+                assert!(["選ぶ", "届かずに選ぶ", "出し直す", "当てた"].contains(&k), "{}", p.display());
                 report(&p, &d).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
                 n += 1;
             }
