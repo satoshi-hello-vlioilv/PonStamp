@@ -1,0 +1,30 @@
+[package]
+name = "ponstamp-ui"
+version = "1.5.0"
+description = "PonStamp（電子印メーカー）の画面（GPUI）"
+edition = "2021"
+rust-version = "1.100"
+publish = false
+
+# 画面（GPUI）。窓（exe）・撮影の道具（examples/shoot.rs）・自己診断が同じ物を使う。窓に依らない中身（名前と版・保存・配布と更新）は ps_core
+[lib]
+name = "ps_ui"
+path = "src/lib.rs"
+
+[dependencies]
+ps_core = { package = "ps-core", path = "../core" }
+# GPUI（Zed の GPU 描画の画面の仕組み。crates.io の写し gpui-pre）と、その上の部品集（入力欄〈日本語の IME〉・選ぶ欄・つまみ など）。
+# 版は DefectTrace（同じ作りで画面を GPUI にした）と同じ物にそろえる
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-kit-assets = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
+gpui-component = "=0.13.0"
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 窓を開く（この OS の描き手と字の仕組み）
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
+[dev-dependencies]
+# 撮影の道具（examples/shoot.rs）: 窓を出さずに描いて PNG にする（wgpu の描き手・試しの仕組み）
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.16" }
+image = { version = "0.25", default-features = false, features = ["png"] }

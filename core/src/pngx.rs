@@ -115,7 +115,7 @@ pub fn decode(png: &[u8]) -> Result<Pixels, String> {
     let (w, h) = (info.width, info.height);
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf,
-        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
         other => return Err(format!("この色の形の PNG は扱えません: {other:?}")),
     };
     Ok(Pixels { width: w, height: h, rgba })
@@ -150,7 +150,7 @@ pub fn dibv5(px: &Pixels, dpi: u32) -> Vec<u8> {
     out.extend_from_slice(&[0u8; 12]); // bV5ProfileData・ProfileSize・Reserved
     debug_assert_eq!(out.len(), 124);
     for y in (0..h).rev() {
-        for p in px.rgba[y * w * 4..(y + 1) * w * 4].chunks_exact(4) {
+        for p in px.rgba[y * w * 4..(y + 1) * w * 4].as_chunks::<4>().0 {
             let [r, g, b, a] = [p[0], p[1], p[2], p[3]];
             out.extend_from_slice(&if a == 0 { [255, 255, 255, 0] } else { [b, g, r, a] });
         }
