@@ -1,8 +1,18 @@
 {
-  "_about": "版と更新履歴（1 か所の定義）。配る物（app/・core/・desktop/）を変えたら version を上げ、changelog の先頭に 1 件足し、cargo tools release --release で release を書く（手で書かない）。tools/src/release.rs の試験が、版を上げずに中身を変えたのを止める。desktop/Cargo.toml と desktop/tauri.conf.json の version もこの版にそろえる。",
-  "version": "1.5.0",
-  "release": {"version": "1.5.0", "digest": "32ebd574e5ed0f96"},
+  "_about": "版と更新履歴（1 か所の定義）。配る物（app/・core/・ui/）を変えたら version を上げ、changelog の先頭に 1 件足し、cargo tools release --release で release を書く（手で書かない）。tools/src/release.rs の試験が、版を上げずに中身を変えたのを止める。ui/Cargo.toml の version もこの版にそろえる。",
+  "version": "2.0.0",
+  "release": {"version": "2.0.0", "digest": "d0330bb52cc25c7e"},
   "changelog": [
+    {
+      "version": "2.0.0",
+      "date": "2026-12-12",
+      "notes": [
+        "画面と窓の作りを Web 版（Tauri）から GPUI（Rust 製の画面）へ全面的に作り替えました。見た目と操作は今までと同じ流れです（左の入力・真ん中の印・右の「大きさと風合い」・登録した印・設定・履歴）",
+        "印影の描画も Rust にしました。同じ設定なら今までと同じ形の印になり、書き出す PNG の解像度（dpi）の記録も保たれます",
+        "起動と操作が軽くなり、WebView2 の準備（インストール）が要らなくなりました。配る ZIP も小さくなります",
+        "通知領域への常駐・右クリックのコピー・更新と配布は今までどおりです。更新は自動で 2.0.0 に切り替わります"
+      ]
+    },
     {
       "version": "1.5.0",
       "date": "2026-11-04",

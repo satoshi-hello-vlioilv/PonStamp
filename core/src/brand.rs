@@ -45,26 +45,25 @@ pub fn version() -> &'static str {
 mod tests {
     use super::*;
 
+    /// exe の名前（Cargo.toml の [[bin]] name）と版（[package] の最初の version）は、app/brand.json・app/version.json と同じ。
+    /// core 自身の版（CARGO_PKG_VERSION）は 0.0.0 のまま（配る物の版ではない）。
     #[test]
     fn agrees_with_the_build_tools() {
-        let conf: serde_json::Value = serde_json::from_str(include_str!("../../desktop/tauri.conf.json")).unwrap();
         let b = brand();
-        assert_eq!(conf["identifier"], b.app_id.as_str(), "Tauri の identifier は変えない目印（WebView の保存先が変わらない）");
-        assert_eq!(conf["productName"], b.name.as_str());
-        assert_eq!(format!("{}.exe", conf["mainBinaryName"].as_str().unwrap()), b.exe, "exe の名前");
-        let cargo = include_str!("../../desktop/Cargo.toml");
-        assert!(cargo.contains(&format!("name = \"{}\"", b.exe.trim_end_matches(".exe"))), "Cargo.toml の [[bin]] name も exe と同じ");
+        // Windows の取り出しは改行が CRLF なので、LF にそろえて探す
+        let cargo = include_str!("../../ui/Cargo.toml").replace("\r\n", "\n");
+        assert!(
+            cargo.contains(&format!("[[bin]]\nname = \"{}\"", b.exe.trim_end_matches(".exe"))),
+            "ui/Cargo.toml の [[bin]] name も exe と同じ"
+        );
         assert!(!b.data_dir.is_empty() && !b.subtitle.is_empty());
     }
 
     #[test]
     fn one_version_everywhere() {
-        let conf: serde_json::Value = serde_json::from_str(include_str!("../../desktop/tauri.conf.json")).unwrap();
-        assert_eq!(conf["version"], version(), "tauri.conf.json の version を app/version.json にそろえる");
-        // 窓（desktop/Cargo.toml の [package] の最初の version）の版。core 自身の版（CARGO_PKG_VERSION）は 0.0.0 のまま（配る物の版ではない）
-        let cargo = include_str!("../../desktop/Cargo.toml");
-        let desktop = cargo.lines().find_map(|l| l.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')));
-        assert_eq!(desktop, Some(version()), "desktop/Cargo.toml の version を app/version.json にそろえる");
+        let cargo = include_str!("../../ui/Cargo.toml");
+        let ui = cargo.lines().find_map(|l| l.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')));
+        assert_eq!(ui, Some(version()), "ui/Cargo.toml の version を app/version.json にそろえる");
         assert!(crate::release::parse_version(version()).is_some(), "版は X.Y.Z");
     }
 }

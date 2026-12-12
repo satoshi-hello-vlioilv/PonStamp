@@ -14,7 +14,7 @@ use std::sync::Mutex;
 /// 登録できる印の数の上限（トレイのメニューに並ぶので、多すぎないように）。
 pub const MAX_PRESETS: usize = 50;
 /// 画面が書いてよい設定のキー（ほかは断る。画面の不具合で state.json を壊さない）。
-pub const SETTINGS: &[&str] = &["outputDir", "updateSource", "releaseFolder", "versionsFolder"];
+pub const SETTINGS: &[&str] = &["outputDir", "updateSource", "releaseFolder", "versionsFolder", "zoom"];
 
 pub struct Store {
     path: PathBuf,

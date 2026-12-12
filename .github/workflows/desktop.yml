@@ -1,14 +1,14 @@
-# 窓（desktop/・Tauri）を Windows で本番の作り方（--release）で作り、本物の WebView2 で自己診断と更新の通しを流す（道具は cargo tools。Python は使わない）。
+# 窓（ui/・GPUI）を Windows で本番の作り方（--release）で作り、本物の窓で自己診断と更新の通しを流す（道具は cargo tools。Python は使わない）。
 # 通った exe・配る ZIP（release.json・.sha256 つき）・自己診断の結果を Artifacts に置く。
 # main に入ったとき（と手で動かしたとき）は、確かめ終えた配る ZIP を GitHub の Releases にも版の札（v<版>）で載せる（release）。
 name: desktop
 
 on:
   pull_request:
-    paths: ["app/**", "core/**", "desktop/**", "tools/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "README.md", ".github/workflows/desktop.yml"]
+    paths: ["app/**", "core/**", "ui/**", "tools/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "README.md", ".github/workflows/desktop.yml"]
   push:
     branches: [main]
-    paths: ["app/**", "core/**", "desktop/**", "tools/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "README.md", ".github/workflows/desktop.yml"]
+    paths: ["app/**", "core/**", "ui/**", "tools/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "README.md", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 permissions:
@@ -26,16 +26,16 @@ jobs:
       PONSTAMP_BUILD_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
       - name: test（Rust・Windows）
         run: cargo test --locked --workspace
       - name: exe を作る
-        run: cargo build --release --locked -p ponstamp-desktop
+        run: cargo build --release --locked -p ponstamp-ui
       # exe の名前は app/brand.json の 1 か所（ここには書かない）
       - name: exe の名前
         run: '"EXE=" + (Get-Content app/brand.json -Raw -Encoding utf8 | ConvertFrom-Json).exe | Out-File -Append -Encoding utf8 $env:GITHUB_ENV'
-      - name: 自己診断（本物の WebView2）
+      - name: 自己診断（本物の窓）
         run: |
           $env:PONSTAMP_LOCAL_ROOT = "$env:RUNNER_TEMP\root"
           $env:PONSTAMP_SELFTEST = "$env:RUNNER_TEMP\selftest.json"
@@ -46,7 +46,7 @@ jobs:
           Get-ChildItem "$env:PONSTAMP_LOCAL_ROOT\logs" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName -Tail 25 -Encoding utf8 }
           cargo tools selftest $env:PONSTAMP_SELFTEST
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: 更新の通し（本物の WebView2）
+      - name: 更新の通し（本物の窓）
         run: cargo tools verify --exe "target\release\$env:EXE" --work "$env:RUNNER_TEMP\verify"
       - name: 配る ZIP を作る
         run: cargo tools build --exe "target\release\$env:EXE" --out "$env:RUNNER_TEMP\release"
@@ -79,7 +79,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           key: release

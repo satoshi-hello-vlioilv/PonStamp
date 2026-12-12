@@ -1,6 +1,6 @@
 //! 版の上げ忘れを止める。
 //!
-//! 配る物（画面 app/・窓 desktop/・窓に依らない部品 core/）の中身の要約を app/version.json の release に記録しておき、
+//! 配る物（名前と版 app/・窓と画面 ui/・窓に依らない部品 core/）の中身の要約を app/version.json の release に記録しておき、
 //! 試験（このモジュールの tests）がいまの中身と比べる。版を上げずに中身を変えると試験が失敗して、直し方を言う。
 //!
 //! ```text
@@ -8,7 +8,7 @@
 //! cargo tools release --release  版を上げて更新履歴を足したあとに、記録する（版が上がっていない・履歴の先頭が今の版でなければ断る）
 //! cargo tools release --amend    まだ配っていない版を直しただけのとき、版はそのままで要約だけ書き直す
 //! ```
-//! release は手で書かない。desktop/Cargo.toml・desktop/tauri.conf.json・Cargo.lock の窓の版もこの版にそろえる（--release が書き換える）。
+//! release は手で書かない。ui/Cargo.toml・Cargo.lock の窓の版もこの版にそろえる（--release が書き換える）。
 
 use crate::repo::{read_text, write_text};
 use ps_core::release::parse_version;
@@ -16,22 +16,12 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// 配る物: 画面と窓の作り（説明・試験・道具は含めない）。末尾の `/**` は下のフォルダも、`/*` はそのフォルダの直下だけ。
-const RELEASE_GLOBS: &[&str] = &[
-    "app/**",
-    "core/src/**",
-    "core/Cargo.toml",
-    "desktop/src/**",
-    "desktop/capabilities/*",
-    "desktop/build.rs",
-    "desktop/Cargo.toml",
-    "desktop/tauri.conf.json",
-    "Cargo.toml",
-    "Cargo.lock",
-];
+const RELEASE_GLOBS: &[&str] =
+    &["app/**", "core/src/**", "core/Cargo.toml", "ui/src/**", "ui/build.rs", "ui/Cargo.toml", "Cargo.toml", "Cargo.lock"];
 /// version.json 自身は含めない（release を書くと要約が変わるため）。
 const RELEASE_SKIP: &[&str] = &["app/version.json"];
 /// Cargo.lock の窓の版の行（--release が書き換える。要約からは除く）。
-const LOCK_PACKAGE: &str = "name = \"ponstamp-desktop\"\nversion = ";
+const LOCK_PACKAGE: &str = "name = \"ponstamp-ui\"\nversion = ";
 
 #[cfg(test)]
 pub const HOW: &str =
@@ -99,7 +89,7 @@ fn replace_first_quoted(text: &str, prefix: &str, with: Option<&str>) -> (String
 }
 
 /// 配る物の中身の要約（16 桁）。改行は LF にそろえる（Windows で取り出して CRLF になっても同じ要約）。
-/// Cargo.toml・tauri.conf.json・Cargo.lock の窓の version の行は除く（--release が版をそろえて書き換えても、要約が変わらないように）。
+/// ui/Cargo.toml・Cargo.lock の窓の version の行は除く（--release が版をそろえて書き換えても、要約が変わらないように）。
 pub fn release_digest(repo: &Path) -> String {
     let mut h = Sha256::new();
     for (rel, p) in release_files(repo) {
@@ -113,8 +103,7 @@ pub fn release_digest(repo: &Path) -> String {
         }
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         match rel.as_str() {
-            "desktop/Cargo.toml" => body = replace_first_quoted(&text(&body), "version = ", None).0.into_bytes(),
-            "desktop/tauri.conf.json" => body = replace_first_quoted(&text(&body), "  \"version\": ", None).0.into_bytes(),
+            "ui/Cargo.toml" => body = replace_first_quoted(&text(&body), "version = ", None).0.into_bytes(),
             "Cargo.lock" => body = without_lock_version(&text(&body)).into_bytes(),
             _ => {}
         }
@@ -137,7 +126,7 @@ fn without_lock_version(lock: &str) -> String {
     }
 }
 
-/// desktop/Cargo.toml と tauri.conf.json の version をそろえる（Cargo.lock の窓の版も）。
+/// ui/Cargo.toml の version をそろえる（Cargo.lock の窓の版も）。
 pub fn sync_build_versions(repo: &Path, version: &str) -> Result<(), String> {
     // 改行は LF にそろえて探し、元の改行（Windows の取り出しは CRLF）で書き戻す
     let edit = |rel: &str, prefix: &str| -> Result<(), String> {
@@ -149,8 +138,7 @@ pub fn sync_build_versions(repo: &Path, version: &str) -> Result<(), String> {
         }
         write_text(&path, &new, crlf)
     };
-    edit("desktop/Cargo.toml", "version = ")?;
-    edit("desktop/tauri.conf.json", "  \"version\": ")?;
+    edit("ui/Cargo.toml", "version = ")?;
     let lock = repo.join("Cargo.lock");
     if let Ok((text, crlf)) = read_text(&lock) {
         if let Some(i) = text.find(LOCK_PACKAGE) {
@@ -257,13 +245,13 @@ mod tests {
         let files: Vec<String> = release_files(&root()).into_iter().map(|(r, _)| r).collect();
         assert!(!files.contains(&"app/version.json".to_string()), "release を書くと要約が変わってしまう");
         for must in [
-            "app/index.html",
-            "app/js/app.js",
             "app/brand.json",
-            "desktop/src/main.rs",
+            "app/stamp.ico",
+            "ui/src/shell.rs",
+            "ui/src/exe/main.rs",
             "core/src/update.rs",
-            "desktop/Cargo.toml",
-            "desktop/tauri.conf.json",
+            "core/src/stamp/draw.rs",
+            "ui/Cargo.toml",
             "Cargo.lock",
         ] {
             assert!(files.contains(&must.to_string()), "{must}");
@@ -278,14 +266,9 @@ mod tests {
     fn build_files_carry_the_same_version() {
         let repo = root();
         let v = crate::repo::app_version(&repo).unwrap();
-        let cargo = read_text(&repo.join("desktop/Cargo.toml")).unwrap().0;
+        let cargo = read_text(&repo.join("ui/Cargo.toml")).unwrap().0;
         let cargo_v = cargo.lines().find_map(|l| l.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"'))).unwrap();
-        let conf = crate::repo::read_json(&repo.join("desktop/tauri.conf.json")).unwrap();
-        assert_eq!(
-            (cargo_v, conf["version"].as_str().unwrap()),
-            (v.as_str(), v.as_str()),
-            "desktop/Cargo.toml と tauri.conf.json の version を app/version.json にそろえる（--release がそろえる）"
-        );
+        assert_eq!(cargo_v, v.as_str(), "ui/Cargo.toml の version を app/version.json にそろえる（--release がそろえる）");
         let lock = read_text(&repo.join("Cargo.lock")).unwrap().0;
         assert!(lock.contains(&format!("{LOCK_PACKAGE}\"{v}\"")), "Cargo.lock の窓の版も同じ");
     }
@@ -302,12 +285,12 @@ mod tests {
         }
         let before = release_digest(&copy);
         // 改行を入れ替える（取り出しが LF なら CRLF に、Windows の取り出しで CRLF なら LF に）
-        let main = copy.join("app/js/app.js");
+        let main = copy.join("ui/src/shell.rs");
         let (text, crlf) = read_text(&main).unwrap();
         write_text(&main, &text, !crlf).unwrap();
         sync_build_versions(&copy, "99.0.0").unwrap();
         let lf = |rel: &str| read_text(&copy.join(rel)).unwrap().0;
-        assert!(lf("desktop/Cargo.toml").contains("version = \"99.0.0\""), "版を書き換えた");
+        assert!(lf("ui/Cargo.toml").contains("version = \"99.0.0\""), "版を書き換えた");
         assert!(lf("Cargo.lock").contains(&format!("{LOCK_PACKAGE}\"99.0.0\"")));
         assert_eq!(release_digest(&copy), before);
         let (text, crlf) = read_text(&main).unwrap();
@@ -336,12 +319,8 @@ mod tests {
         assert_eq!(release_digest(&crlf), release_digest(&lf), "改行の違いで要約は変わらない");
         sync_build_versions(&crlf, "99.0.0").unwrap();
         let read = |rel: &str| std::fs::read_to_string(crlf.join(rel)).unwrap();
-        assert!(read("desktop/Cargo.toml").contains("version = \"99.0.0\"\r\n"), "Cargo.toml の版（CRLF のまま）");
-        assert!(read("desktop/tauri.conf.json").contains("\"version\": \"99.0.0\""));
-        assert!(
-            read("Cargo.lock").contains("name = \"ponstamp-desktop\"\r\nversion = \"99.0.0\"\r\n"),
-            "Cargo.lock の窓の版（CRLF のまま）"
-        );
+        assert!(read("ui/Cargo.toml").contains("version = \"99.0.0\"\r\n"), "Cargo.toml の版（CRLF のまま）");
+        assert!(read("Cargo.lock").contains("name = \"ponstamp-ui\"\r\nversion = \"99.0.0\"\r\n"), "Cargo.lock の窓の版（CRLF のまま）");
         assert!(!read("Cargo.lock").replace("\r\n", "").contains('\n'), "LF だけの行を混ぜない");
         assert_eq!(release_digest(&crlf), release_digest(&lf), "版をそろえても要約は変わらない");
     }
