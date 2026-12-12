@@ -50,7 +50,8 @@ mod tests {
     #[test]
     fn agrees_with_the_build_tools() {
         let b = brand();
-        let cargo = include_str!("../../ui/Cargo.toml");
+        // Windows の取り出しは改行が CRLF なので、LF にそろえて探す
+        let cargo = include_str!("../../ui/Cargo.toml").replace("\r\n", "\n");
         assert!(
             cargo.contains(&format!("[[bin]]\nname = \"{}\"", b.exe.trim_end_matches(".exe"))),
             "ui/Cargo.toml の [[bin]] name も exe と同じ"

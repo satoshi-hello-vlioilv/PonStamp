@@ -1,7 +1,7 @@
 {
   "_about": "版と更新履歴（1 か所の定義）。配る物（app/・core/・ui/）を変えたら version を上げ、changelog の先頭に 1 件足し、cargo tools release --release で release を書く（手で書かない）。tools/src/release.rs の試験が、版を上げずに中身を変えたのを止める。ui/Cargo.toml の version もこの版にそろえる。",
   "version": "2.0.0",
-  "release": {"version": "2.0.0", "digest": "d7efa361c9cc88f4"},
+  "release": {"version": "2.0.0", "digest": "3a4f45d95eef815a"},
   "changelog": [
     {
       "version": "2.0.0",
