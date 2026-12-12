@@ -1,0 +1,213 @@
+//! 共通の部品（同じ物は同じ形・同じ色: ボタン・切り替え・札・窓の枠・重ねて出す物）。
+//!
+//! どれも `Stateful<Div>`・`Div` を返すので、呼ぶ側が `.on_click(…)`・`.tooltip(…)` などを足す。
+
+use crate::theme::{fs, mono_font, pal, u};
+use gpui::prelude::*;
+use gpui::{anchored, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, SharedString, Stateful, Window};
+
+/// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let t: SharedString = text.into();
+    move |w, cx| gpui_component::tooltip::Tooltip::new(t.clone()).build(w, cx)
+}
+
+fn btn_base(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(u(6.))
+        .px(u(16.))
+        .py(u(9.))
+        .border_1()
+        .border_color(rgb(pal::LINE))
+        .rounded(u(9.))
+        .bg(rgb(pal::PANEL))
+        .text_color(rgb(pal::TEXT))
+        .text_size(u(fs::MD))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .child(label)
+}
+
+/// ふつうのボタン（白地・灰の線）。
+pub fn btn(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_base(id, label).hover(|s| s.border_color(rgb(pal::MUTED)))
+}
+
+/// 小さいボタン。
+pub fn btn_small(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn(id, label).px(u(12.)).py(u(5.)).text_size(u(fs::SM))
+}
+
+/// 主のボタン（朱地・白字。その場でいちばん押す物に 1 つだけ）。
+pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_base(id, label).bg(rgb(pal::ACCENT)).border_color(rgb(pal::ACCENT)).text_color(rgb(0xffffff)).font_weight(FontWeight::BOLD).hover(|s| s.bg(rgb(0xb02a32)))
+}
+
+/// 主の小さいボタン。
+pub fn btn_primary_small(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_primary(id, label).px(u(12.)).py(u(5.)).text_size(u(fs::SM))
+}
+
+/// 目立たない小さいボタン（枠なし）。
+pub fn btn_quiet(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_small(id, label).border_color(gpui::transparent_black()).text_color(rgb(pal::MUTED)).hover(|s| s.bg(rgb(pal::CHIP)))
+}
+
+/// 切り替えの札（押せる・押している）。押した形は白地・太字・薄い影。
+pub fn seg_btn(id: impl Into<ElementId>, label: impl IntoElement, on: bool) -> Stateful<Div> {
+    let d = div()
+        .id(id)
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(u(4.))
+        .px(u(12.))
+        .h(u(30.))
+        .rounded(u(6.))
+        .text_size(u(fs::MD))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .child(label);
+    if on {
+        d.bg(rgb(pal::PANEL)).text_color(rgb(pal::TEXT)).font_weight(FontWeight::BOLD).shadow_sm()
+    } else {
+        d.text_color(rgb(pal::MUTED)).hover(|s| s.bg(rgba(0xffffff88)))
+    }
+}
+
+/// 切り替えの札の入れ物（chip 色の地の帯）。
+pub fn seg() -> Div {
+    div().flex().items_center().gap(u(2.)).p(u(3.)).rounded(u(9.)).bg(rgb(pal::CHIP))
+}
+
+/// 見出し（「印の文字」など。右へ細い線）。
+pub fn group(title: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(u(10.))
+        .mt(u(4.))
+        .text_size(u(fs::SM))
+        .font_weight(FontWeight::BOLD)
+        .child(title.into())
+        .child(div().flex_1().h(px(1.)).bg(rgb(pal::LINE)))
+}
+
+/// 欄の名前（小さな灰色の字）。
+pub fn label(text: impl Into<SharedString>) -> Div {
+    div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(text.into())
+}
+
+/// 説明の字（薄い灰色）。
+pub fn hint(text: impl Into<SharedString>) -> Div {
+    div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(text.into())
+}
+
+/// 窓を閉じる ×。
+pub fn close_x(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(u(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(u(6.))
+        .text_size(u(18.))
+        .text_color(rgb(pal::MUTED))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(pal::CHIP)).text_color(rgb(pal::TEXT)))
+        .tooltip(tip("閉じる（Esc）"))
+        .child("×")
+}
+
+/// 重ねて出す窓の枠: 見出し（名前・右の操作・×）と中身。外の暗い幕は shell が敷く。
+pub fn dialog_frame(title: impl Into<SharedString>, close: Stateful<Div>, body: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .bg(rgb(pal::PANEL))
+        .rounded(u(12.))
+        .border_1()
+        .border_color(rgb(pal::LINE))
+        .shadow_lg()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(u(10.))
+                .px(u(18.))
+                .py(u(10.))
+                .border_b_1()
+                .border_color(rgb(pal::LINE))
+                .child(div().flex_1().text_size(u(fs::LG)).font_weight(FontWeight::BOLD).child(title.into()))
+                .child(close),
+        )
+        .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+}
+
+/// 何も無い所を押すと閉じる幕（小窓・ポップアップの後ろ。押した所の物は動かさない）。
+pub fn dismiss(window: &Window, on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    let vs = window.viewport_size();
+    deferred(
+        anchored().position(gpui::point(px(0.), px(0.))).child(
+            div().id("dismiss").w(vs.width).h(vs.height).occlude().on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| on(w, cx)),
+        ),
+    )
+    .with_priority(1)
+}
+
+/// 押した物の下に重ねて出す（窓の端で折り返す）。right: 右の端をそろえる。親は relative にする。
+pub fn float_below(right: bool, child: impl IntoElement) -> impl IntoElement {
+    let anchor = if right { gpui::Anchor::TopRight } else { gpui::Anchor::TopLeft };
+    let spot = div().absolute().top_full().size_0();
+    let spot = if right { spot.right_0() } else { spot.left_0() };
+    spot.child(deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.)).child(child)).with_priority(2))
+}
+
+/// ポップアップのメニュー（札の下に出す並び）。
+pub fn menu_list(id: impl Into<ElementId>, items: Vec<AnyElement>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .mt(px(2.))
+        .min_w(u(180.))
+        .flex()
+        .flex_col()
+        .p(u(6.))
+        .bg(rgb(pal::PANEL))
+        .border_1()
+        .border_color(rgb(pal::LINE))
+        .rounded(u(10.))
+        .shadow_lg()
+        .text_color(rgb(pal::TEXT))
+        .children(items)
+}
+
+/// メニューの 1 行（押せない行は薄く）。
+pub fn menu_item(id: impl Into<ElementId>, text: impl Into<SharedString>, off: bool, danger: bool) -> Stateful<Div> {
+    let d = div().id(id).px(u(10.)).py(u(7.)).rounded(u(6.)).text_size(u(fs::SM)).child(text.into());
+    if off {
+        d.text_color(rgb(pal::MUTED)).opacity(0.55)
+    } else {
+        let d = d.cursor_pointer().hover(|s| s.bg(rgb(pal::CHIP)));
+        if danger {
+            d.text_color(rgb(pal::ACCENT))
+        } else {
+            d
+        }
+    }
+}
+
+/// 等幅の字（アドレス・書式）。
+pub fn mono(text: impl Into<SharedString>) -> Div {
+    div().font_family(mono_font()).text_size(u(fs::SM)).child(text.into())
+}

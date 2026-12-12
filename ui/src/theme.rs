@@ -4,6 +4,7 @@
 //! 字の大きさは `fs::MD`（14px）が本文。11px 未満は使わない（CLAUDE.md の減点）。
 
 use gpui::{px, App, Hsla, Pixels, SharedString};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// 色（0xRRGGBB）。明るい画面の値。
 pub mod pal {
@@ -59,9 +60,9 @@ pub fn apply(cx: &mut App) {
     let t = Theme::global_mut(cx);
     let c = |v: u32| -> Hsla { gpui::rgb(v).into() };
     t.font_family = ui_font();
-    t.font_size = px(fs::MD);
+    t.font_size = u(fs::MD);
     t.mono_font_family = mono_font();
-    t.mono_font_size = px(fs::SM);
+    t.mono_font_size = u(fs::SM);
     t.radius = px(7.0);
     t.radius_lg = px(RADIUS);
     t.shadow = false;
@@ -82,7 +83,19 @@ pub fn apply(cx: &mut App) {
     t.colors.secondary_foreground = c(pal::TEXT);
 }
 
-/// px の短い書き方（画面のコードで `u(8.)`）。
+/// 画面の文字の大きさ（%。窓の右上の − 100% ＋）。画面全体の大きさがこの倍率で変わる（`u` を通す物はすべて）。
+static ZOOM: AtomicU32 = AtomicU32::new(100);
+
+/// 画面の倍率を決める（% 。90〜140）。
+pub fn set_zoom(percent: u32) {
+    ZOOM.store(percent.clamp(50, 300), Ordering::Relaxed);
+}
+
+pub fn zoom() -> u32 {
+    ZOOM.load(Ordering::Relaxed)
+}
+
+/// px の短い書き方（画面のコードで `u(8.)`）。画面の倍率をかける。
 pub fn u(v: f32) -> Pixels {
-    px(v)
+    px(v * zoom() as f32 / 100.0)
 }

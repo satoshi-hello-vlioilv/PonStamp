@@ -6137,6 +6137,7 @@ dependencies = [
  "image",
  "ps-core",
  "serde_json",
+ "tiny-skia",
 ]
 
 [[package]]

@@ -7,10 +7,25 @@
 /// 部品の絵の置き場（窓と撮影の道具が、アプリを作るときに渡す。無いと gpui-component の絵が描かれない）。
 pub use gpui_kit_assets::Assets;
 
+pub mod api;
+pub mod demo;
+mod dialogs;
+mod imaging;
+mod panel;
+mod rail;
+pub mod scenes;
+pub mod settings;
 pub mod shell;
+mod stage;
 pub mod theme;
+pub mod widgets;
 
-use gpui::{App, AppContext, Context, Entity, Window};
+use gpui::{App, AppContext, Context, Entity, Global, Window};
+
+/// 画面の根の中の `MainView`（場面を動かす・窓から更新を知らせる入口）。
+pub struct MainHandle(pub Entity<shell::MainView>);
+
+impl Global for MainHandle {}
 
 /// 部品集・色の準備。窓を開く前に 1 度。
 pub fn init(cx: &mut App) {
@@ -18,9 +33,15 @@ pub fn init(cx: &mut App) {
     theme::apply(cx);
 }
 
+/// 窓への問い合わせの係を渡す（画面を作る前に）。
+pub fn connect(cx: &mut App, backend: std::sync::Arc<dyn api::Backend>) {
+    cx.set_global(api::Api(backend));
+}
+
 /// 画面の根（部品集の Root の中に枠組み）。
 pub fn main_root(window: &mut Window, cx: &mut Context<gpui_component::Root>) -> gpui_component::Root {
-    let v = cx.new(|_| shell::MainView::new());
+    let v = cx.new(|cx| shell::MainView::new(window, cx));
+    cx.set_global(MainHandle(v.clone()));
     gpui_component::Root::new(v, window, cx)
 }
 
