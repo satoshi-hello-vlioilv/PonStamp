@@ -1,0 +1,194 @@
+//! 自己診断（PONSTAMP_SELFTEST=<結果のファイル> で起こしたときだけ、窓が開いたあとに流す）。
+//!
+//! 本物の窓（Windows は Win32・Linux は X）で、画面と窓の命令が通しで動くかを確かめ、結果を書いて終わる。
+//! 保存・コピーは、画面が使うのと同じ口（`Backend`）と本物のボタンを通す（口を飛ばして中身を直に呼ぶと、口の不具合〈値を落とす〉を見逃す。
+//! 1.1.0 で、コピー・保存が「解像度の値が違います」で止まったのを見逃した）。
+//! 保存した PNG の解像度は、書き終えたあとにここで読んで確かめる。結果の形は版 1.5 までと同じ
+//! （`cargo tools verify` が読む）: { ok, results: [{name, ok, info}], saved: […], shell: {…} }
+
+use crate::{locate::log, Ctx};
+use gpui::{AnyWindowHandle, App};
+use ps_core::install;
+use ps_core::stamp::{export_png, Kind, Settings};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const LIMIT: Duration = Duration::from_secs(150);
+
+/// 画面で起きた止まり（panic）の記録（「画面のエラーが無い」の確かめ）。
+static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static DONE: OnceLock<()> = OnceLock::new();
+
+/// 時間切れの見張りと、止まりの記録を仕掛ける（窓を作る前に）。
+pub fn arm(ctx: Arc<Ctx>) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        PANICS.lock().unwrap_or_else(|e| e.into_inner()).push(info.to_string());
+        prev(info);
+    }));
+    std::thread::spawn(move || {
+        std::thread::sleep(LIMIT);
+        finish(&ctx, json!({"ok": false, "error": format!("{} 秒で終わりませんでした", LIMIT.as_secs())}));
+    });
+}
+
+struct Run {
+    results: Vec<Value>,
+    saved: Vec<Value>,
+}
+
+impl Run {
+    fn check(&mut self, name: &str, ok: bool, info: impl std::fmt::Display) {
+        self.results.push(json!({"name": name, "ok": ok, "info": info.to_string()}));
+    }
+}
+
+/// 画面が出たあとに診断を始める（窓の糸で、確かめの合間に画面を動かす）。
+pub fn start(ctx: Arc<Ctx>, win: AnyWindowHandle, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let mut run = Run { results: vec![], saved: vec![] };
+        let view = |cx: &mut gpui::AsyncApp| cx.update(|cx| ps_ui::scenes::try_main_view(cx));
+        // 1. 画面が描けた（プレビューに色が付く）
+        let mut ready = false;
+        for _ in 0..100 {
+            if let Some(v) = view(cx) {
+                ready = cx.update(|cx| v.read(cx).has_preview());
+            }
+            if ready {
+                break;
+            }
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+        }
+        run.check("プレビューが描ける", ready, if ready { "描けた" } else { "出ない" });
+        let backend = cx.update(|cx| ps_ui::api::api(cx).0);
+        let base = view(cx).map(|v| cx.update(|cx| v.read(cx).current_settings().clone())).unwrap_or_default();
+        // 2. 印の種類ごとに書き出し、窓に保存させる（解像度つき）
+        for kind in Kind::ALL {
+            let s = Settings { kind, dpi: 600, ..base.clone() };
+            let want = (s.size() / 25.4 * 600.0).round() as u32;
+            let px = s.export_px();
+            run.check(
+                &format!("{} の画素の数が mm と dpi に合う", kind.key()),
+                px == want,
+                format!("{px}px（{}mm・600dpi なら {want}px）", s.size()),
+            );
+            let b = backend.clone();
+            let name = format!("selftest_{}", kind.key());
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    let png = export_png(&s)?;
+                    b.save_png(png, &name, 600)
+                })
+                .await;
+            match r {
+                Ok(path) => run.saved.push(json!({"type": kind.key(), "path": path, "dpi": 600})),
+                Err(e) => run.check(&format!("{} を保存できる", kind.key()), false, e),
+            }
+        }
+        // 3. クリップボード（Windows は窓が置く。ほかの OS は画面が置くので native=false）
+        let one = Settings { kind: Kind::Mitome, dpi: 300, ..base.clone() };
+        let b = backend.clone();
+        let c = cx.background_executor().spawn(async move { b.copy_png(export_png(&one)?, 300) }).await;
+        run.check("クリップボードへ置ける", matches!(c, Ok(n) if n == cfg!(windows)), format!("{c:?}"));
+        // 3b. 本物の「コピー」: 押すと知らせが「コピーしました」になる（失敗の知らせが出ない）
+        if let Some(v) = view(cx) {
+            cx.update(|cx| v.update(cx, |me, cx| me.copy_stamp(cx)));
+            let mut toast = None;
+            for _ in 0..50 {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                toast = cx.update(|cx| v.read(cx).toast_text());
+                if toast.is_some() {
+                    break;
+                }
+            }
+            let (text, err) = toast.unwrap_or_default();
+            run.check("コピーのボタンで、コピーできる", text.starts_with("コピーしました") && !err, text);
+            // 3c. 通知領域・右クリックのメニューからのコピー（窓の頼み Cmd::Copy と同じ道）
+            cx.update(|cx| v.update(cx, |me, cx| me.copy_for("last", cx)));
+            let mut toast = None;
+            for _ in 0..50 {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                toast = cx.update(|cx| v.read(cx).toast_text());
+                if toast.as_ref().is_some_and(|(t, _)| t.contains("をコピーしました")) {
+                    break;
+                }
+            }
+            let (text, err) = toast.unwrap_or_default();
+            run.check("メニューからのコピーができる", text.contains("をコピーしました") && !err, text);
+        }
+        // 3d. ものさし（印と同じ道。Windows は窓が解像度つきで置く）
+        let b = backend.clone();
+        let r = cx
+            .background_executor()
+            .spawn(async move {
+                let png = ps_core::ruler::draw_ruler(300).encode_png().map_err(|e| e.to_string())?;
+                b.copy_png(png, 300)
+            })
+            .await;
+        run.check("ものさしをコピーできる", matches!(r, Ok(n) if n == cfg!(windows)), format!("{r:?}"));
+        // 4. 登録した印を覚え、読み直せる
+        let before = ctx.store.load();
+        let mut list = before["presets"].as_array().cloned().unwrap_or_default();
+        let old = list.clone();
+        list.push(json!({"name": "自己診断", "s": {"type": "mitome", "name": "試"}}));
+        let saved = backend.save_presets(Value::Array(list));
+        let after = ctx.store.load();
+        run.check(
+            "登録した印を覚える",
+            saved.is_ok() && after["presets"].as_array().is_some_and(|a| a.iter().any(|p| p["name"] == "自己診断")),
+            after["presets"].as_array().map_or(0, Vec::len),
+        );
+        let _ = backend.save_presets(Value::Array(old));
+        // 5. 画面の止まりが無い
+        let panics = PANICS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        run.check("画面のエラーが無い", panics.is_empty(), panics.join(" / "));
+        let _ = win;
+        let ok = run.results.iter().all(|r| r["ok"] == true);
+        finish(&ctx, json!({"ok": ok, "results": run.results, "saved": run.saved}));
+    })
+    .detach();
+}
+
+/// 自己診断の結果に窓の側の確かめを足して書き、終わる（PONSTAMP_SELFTEST が無ければ何もしない）。
+pub fn finish(ctx: &Ctx, mut result: Value) {
+    let Some(path) = &ctx.selftest else { return };
+    if DONE.set(()).is_err() {
+        return;
+    }
+    // 保存した PNG に解像度が入っているか（画面からは読めないので、ここで読む）
+    let mut ok = result["ok"] == true;
+    if let Some(saved) = result["saved"].as_array_mut() {
+        for s in saved {
+            let file = s["path"].as_str().unwrap_or("");
+            let dpi = std::fs::read(file).ok().and_then(|b| ps_core::pngx::dpi_of(&b));
+            let want = s["dpi"].as_f64().unwrap_or(0.0);
+            let good = dpi.is_some_and(|d| (d - want).abs() < 0.5);
+            s["fileDpi"] = json!(dpi);
+            s["ok"] = json!(good);
+            ok &= good;
+        }
+    }
+    // 更新の係が確かめ終わるのを待つ（この PC のアプリのとき。通しの確かめ（cargo tools verify）が状態を読む）
+    if ctx.installed {
+        let end = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < end {
+            let st = ctx.updater.status()["state"].clone();
+            if !matches!(st.as_str(), Some("idle" | "checking" | "staging")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    result["ok"] = json!(ok);
+    result["shell"] = json!({
+        "version": ctx.version, "installed": ctx.installed, "exe": ctx.me, "root": ctx.paths.root, "update": ctx.updater.status(),
+        "notes": ctx.notes.lock().unwrap().clone(), "autostart": ctx.autostart_status(), "source": ctx.update_source(),
+        "install": install::status(&ctx.paths, &crate::lnk::places(), &crate::lnk::OsLinks, &ctx.names(), ctx.installed),
+    });
+    let _ = std::fs::write(path, serde_json::to_vec_pretty(&result).unwrap_or_default());
+    log(&format!("SELFTEST ok={ok}"));
+    crate::single::release();
+    std::process::exit(if ok { 0 } else { 1 });
+}

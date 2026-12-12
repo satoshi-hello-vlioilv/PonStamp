@@ -6,7 +6,9 @@
 //!
 //! 指す先は版ごとの写しではなく、いつもこの PC の入口（app\<exe>）。写しは更新のたびに場所が変わるため。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(windows))]
+use std::path::PathBuf;
 
 /// 常駐で起こすときの引数（窓を出さない）。
 pub const TRAY_ARG: &str = "--tray";
@@ -143,6 +145,7 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn command_points_at_the_entry_with_the_tray_flag() {

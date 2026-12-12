@@ -36,6 +36,9 @@ impl MainView {
 
     fn pstack(&mut self, m: &Metrics, box_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = box_w >= 760.0;
+        // 幅が狭いときは小さいボタンにして、1 段に 2 つ並べる
+        let narrow = m.stage < 330.0;
+        let small = |d: gpui::Stateful<gpui::Div>| d.px(u(12.)).py(u(5.)).text_size(u(fs::SM));
         let s = self.s.clone();
         let px_side = s.export_px();
         let stage = div()
@@ -84,7 +87,10 @@ impl MainView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .w_full()
                     .items_center()
+                    .justify_center()
                     .gap(u(8.))
                     .child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).whitespace_nowrap().child("プレビューの地"))
                     .child(
@@ -100,44 +106,53 @@ impl MainView {
                     .when(wide, |d| d.child(hint("書き出す PNG はいつも透明です"))),
             )
             .child(
+                // 幅が足りないときは（画面の文字 125% など）はみ出さず次の行へ折り返す
                 div()
                     .flex()
+                    .flex_wrap()
+                    .w_full()
                     .items_center()
                     .justify_center()
                     .gap(u(8.))
                     .child(
                         btn_primary("btnCopy", div().flex().items_center().child("コピー").when(wide, |d| d.child(kbd("Ctrl+Enter"))))
+                            .when(narrow, small)
                             .tooltip(tip("コピー（Ctrl+Enter）"))
                             .on_click(cx.listener(|this, _, _, cx| this.copy_stamp(cx))),
                     )
                     .child(
                         btn("btnSave", div().flex().items_center().child("PNG保存").when(wide, |d| d.child(kbd("Ctrl+S"))))
+                            .when(narrow, small)
                             .tooltip(tip("PNG で保存（Ctrl+S）"))
                             .on_click(cx.listener(|this, _, _, cx| this.save_stamp(cx))),
                     )
-                    .child(btn("btnFolder", "保存フォルダ").on_click(cx.listener(|this, _, _, cx| this.act(cx, |b| b.open_folder(), |_, (), _| {})))),
+                    .child(
+                        btn("btnFolder", "保存フォルダ")
+                            .when(narrow, small)
+                            .on_click(cx.listener(|this, _, _, cx| this.act(cx, |b| b.open_folder(), |_, (), _| {}))),
+                    ),
             )
-            .child(
-                div()
-                    .text_size(u(fs::XS))
-                    .text_color(rgb(pal::MUTED))
-                    .text_center()
-                    .child(if wide {
-                        "Excel・Word などで Ctrl+V で貼り付け。登録した印は Ctrl+1〜9 でもコピー"
-                    } else {
-                        "Excel・Word などで Ctrl+V で貼り付け。コピー Ctrl+Enter・保存 Ctrl+S・登録した印は Ctrl+1〜9 でもコピー"
-                    }),
-            )
+            .child(div().w_full().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).text_center().child(if wide {
+                "Excel・Word などで Ctrl+V で貼り付け。登録した印は Ctrl+1〜9 でもコピー"
+            } else {
+                "Excel・Word などへ Ctrl+V で貼り付け（登録した印は Ctrl+1〜9 でもコピー）"
+            }))
             .child(
                 div()
                     .id("btnCheck")
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_x(u(4.))
                     .text_size(u(fs::XS))
                     .text_color(rgb(pal::FOCUS))
                     .text_center()
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Check, window, cx)))
-                    .child("貼った大きさが違うときは → 大きさを確かめる"),
+                    .child(div().whitespace_nowrap().child("貼った大きさが違うときは"))
+                    .child(div().whitespace_nowrap().child("→ 大きさを確かめる")),
             )
     }
 
@@ -153,7 +168,9 @@ impl MainView {
                 .child(div().whitespace_nowrap().child(name))
                 .child(div().font_weight(FontWeight::BOLD).whitespace_nowrap().child(value))
         };
-        let slider = |i: usize| -> AnyElement { div().w_full().child(Slider::new(&self.sl[i]).horizontal().bg(rgb(pal::ACCENT)).text_color(rgb(pal::PANEL))).into_any_element() };
+        let slider = |i: usize| -> AnyElement {
+            div().w_full().child(Slider::new(&self.sl[i]).horizontal().bg(rgb(pal::ACCENT)).text_color(rgb(pal::PANEL))).into_any_element()
+        };
         let (lo, hi) = (self.sl[0].read(cx).min_value(), self.sl[0].read(cx).max_value());
         let size_row = div()
             .flex()
@@ -171,41 +188,39 @@ impl MainView {
                             .flex()
                             .items_center()
                             .gap(u(4.))
-                            .child(div().w(u(if narrow { 46.0 } else { 64.0 })).child(Input::new(&self.in_size)))
+                            .child(div().w(u(if narrow { 50.0 } else { 64.0 })).child(Input::new(&self.in_size)))
                             .child(div().font_weight(FontWeight::BOLD).child("mm")),
                     ),
             )
             .child(slider(0))
             .when(!narrow, |d| {
-                d.child(
-                    div().relative().h(u(24.)).mx(u(9.)).children(s.kind.sizes().iter().map(|mm| {
-                        let mm = *mm;
-                        let frac = if hi > lo { ((mm as f32 - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
-                        let on = (s.size() - mm).abs() < 1e-6;
-                        div()
-                            .id(format!("tick-{mm}"))
-                            .absolute()
-                            .left(relative(frac))
-                            .ml(u(-17.))
-                            .w(u(34.))
-                            .h(u(22.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(u(5.))
-                            .text_size(u(fs::XS))
-                            .text_color(rgb(if on { pal::TEXT } else { pal::MUTED }))
-                            .when(on, |d| d.font_weight(FontWeight::BOLD))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(pal::CHIP)))
-                            .tooltip(tip(format!("{mm}mm にする")))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.s.set_size(mm);
-                                this.changed(window, cx);
-                            }))
-                            .child(format!("{mm}"))
-                    })),
-                )
+                d.child(div().relative().h(u(24.)).mx(u(9.)).children(s.kind.sizes().iter().map(|mm| {
+                    let mm = *mm;
+                    let frac = if hi > lo { ((mm as f32 - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
+                    let on = (s.size() - mm).abs() < 1e-6;
+                    div()
+                        .id(format!("tick-{mm}"))
+                        .absolute()
+                        .left(relative(frac))
+                        .ml(u(-17.))
+                        .w(u(34.))
+                        .h(u(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(u(5.))
+                        .text_size(u(fs::XS))
+                        .text_color(rgb(if on { pal::TEXT } else { pal::MUTED }))
+                        .when(on, |d| d.font_weight(FontWeight::BOLD))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(pal::CHIP)))
+                        .tooltip(tip(format!("{mm}mm にする")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.s.set_size(mm);
+                            this.changed(window, cx);
+                        }))
+                        .child(format!("{mm}"))
+                })))
             });
         div()
             .id("tune")

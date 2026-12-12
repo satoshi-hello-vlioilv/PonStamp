@@ -45,7 +45,12 @@ pub fn btn_small(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<
 
 /// 主のボタン（朱地・白字。その場でいちばん押す物に 1 つだけ）。
 pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
-    btn_base(id, label).bg(rgb(pal::ACCENT)).border_color(rgb(pal::ACCENT)).text_color(rgb(0xffffff)).font_weight(FontWeight::BOLD).hover(|s| s.bg(rgb(0xb02a32)))
+    btn_base(id, label)
+        .bg(rgb(pal::ACCENT))
+        .border_color(rgb(pal::ACCENT))
+        .text_color(rgb(0xffffff))
+        .font_weight(FontWeight::BOLD)
+        .hover(|s| s.bg(rgb(0xb02a32)))
 }
 
 /// 主の小さいボタン。
@@ -55,7 +60,14 @@ pub fn btn_primary_small(id: impl Into<ElementId>, label: impl IntoElement) -> S
 
 /// 目立たない小さいボタン（枠なし）。
 pub fn btn_quiet(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
-    btn_small(id, label).border_color(gpui::transparent_black()).text_color(rgb(pal::MUTED)).hover(|s| s.bg(rgb(pal::CHIP)))
+    // hover は 1 つの部品に 1 回しか付けられない（2 回目は GPUI が panic する）ので、btn_small を土台にせず btn_base から作る
+    btn_base(id, label)
+        .px(u(12.))
+        .py(u(5.))
+        .text_size(u(fs::SM))
+        .border_color(gpui::transparent_black())
+        .text_color(rgb(pal::MUTED))
+        .hover(|s| s.bg(rgb(pal::CHIP)))
 }
 
 /// 切り替えの札（押せる・押している）。押した形は白地・太字・薄い影。

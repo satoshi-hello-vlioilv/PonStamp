@@ -8,7 +8,7 @@
 //! cargo tools release [--release | --amend]     配る物の要約を出す・版を記録する
 //! cargo tools verify --exe <exe> [--work <フォルダ>] [--keep]   本物の窓で配布と更新の通しを確かめる
 //! cargo tools score <採点.json>                 改良案の採点の合計と判定
-//! cargo tools wincheck [作業フォルダ]            Windows だけのコードを Windows 向けに clippy
+//! cargo tools wincheck                         窓（ui/）を Windows 向けに clippy（Windows だけのコードの型と lint）
 //! cargo tools selftest <結果.json>              自己診断の結果を読む（すべて通れば 0）
 //! ```
 
@@ -25,7 +25,7 @@ use std::process::ExitCode;
 
 const USAGE: &str =
     "使い方: cargo tools <brand 項目 | version | build --exe E --out D | notes --release R | release [--release|--amend] | \
-                     verify --exe E [--work D] [--keep] | score F | wincheck [D] | selftest F>";
+                     verify --exe E [--work D] [--keep] | score F | wincheck | selftest F>";
 
 /// `--名前 値` の値（無ければ None）
 fn opt(args: &[String], name: &str) -> Option<PathBuf> {
@@ -81,8 +81,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             println!("{}", score::report(&file, &repo::read_json(&file)?)?);
         }
         Some("wincheck") => {
-            let dest = rest.first().map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("ponstamp-wincheck"));
-            let code = wincheck::run(&repo, &dest)?;
+            let code = wincheck::run(&repo)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
         }
         Some("selftest") => {

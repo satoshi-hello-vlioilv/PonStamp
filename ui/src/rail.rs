@@ -1,6 +1,6 @@
 //! 左の帯（登録した印）。札: 見本と名前を押すと呼び出す・「コピー」で登録した形のままコピー（Ctrl+1〜9）・「直す ▾」で名前・並べ替え・削除。
 
-use crate::shell::{Metrics, MainView};
+use crate::shell::{MainView, Metrics};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn_small, dismiss, float_below, menu_item, menu_list, tip};
 use gpui::prelude::*;
@@ -30,7 +30,10 @@ impl MainView {
                     .tooltip(tip(format!("「{}」を呼び出す", p.name)))
                     .on_click(cx.listener(move |this, _, window, cx| this.load_preset(i, window, cx)))
                     .child(
-                        div().flex_none().size(u(if wide { 72.0 } else { 36.0 })).when_some(thumb, |d, im| d.child(img(im).size_full().object_fit(ObjectFit::Contain))),
+                        div()
+                            .flex_none()
+                            .size(u(if wide { 72.0 } else { 36.0 }))
+                            .when_some(thumb, |d, im| d.child(img(im).size_full().object_fit(ObjectFit::Contain))),
                     )
                     .child(
                         div()
@@ -46,7 +49,11 @@ impl MainView {
                     .py(u(3.))
                     .font_weight(FontWeight::BOLD)
                     .text_size(u(fs::XS))
-                    .tooltip(tip(if n > 0 { format!("登録した形でコピー（Ctrl+{n}）") } else { "登録した形でコピー".to_string() }))
+                    .tooltip(tip(if n > 0 {
+                        format!("登録した形でコピー（Ctrl+{n}）")
+                    } else {
+                        "登録した形でコピー".to_string()
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_preset(i, cx)));
                 let open = self.menu == Some(i);
                 let items = self.menu_items(i, cx);
@@ -89,17 +96,24 @@ impl MainView {
                             .flex_col()
                             .gap(u(6.))
                             .p(u(8.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_start()
-                                    .justify_between()
-                                    .child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(if n > 0 { n.to_string() } else { String::new() })),
-                            )
+                            .child(div().flex().items_start().justify_between().child(
+                                div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(if n > 0 {
+                                    n.to_string()
+                                } else {
+                                    String::new()
+                                }),
+                            ))
                             .child(load)
                             .child(div().flex().items_center().justify_between().gap(u(6.)).child(copy).child(more))
                     } else {
-                        card.w_full().items_center().justify_between().gap(u(8.)).px(u(8.)).py(u(6.)).child(load).child(div().flex().items_center().gap(u(6.)).child(copy).child(more))
+                        card.w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(u(8.))
+                            .px(u(8.))
+                            .py(u(6.))
+                            .child(load)
+                            .child(div().flex().items_center().gap(u(6.)).child(copy).child(more))
                     }
                     .into_any_element(),
                 )

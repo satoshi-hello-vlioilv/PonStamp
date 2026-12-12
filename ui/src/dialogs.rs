@@ -6,6 +6,7 @@ use crate::widgets::{btn, btn_primary, btn_primary_small, btn_small, close_x, di
 use gpui::prelude::*;
 use gpui::{div, img, rgb, rgba, AnyElement, Context, FontWeight, IntoElement, ObjectFit, Window};
 use gpui_component::input::Input;
+use gpui_component::scroll::ScrollableElement;
 use ps_core::pngx;
 use ps_core::ruler::RULER_MM;
 
@@ -33,13 +34,11 @@ impl MainView {
                 .justify_center()
                 .bg(rgba(0x1d233066))
                 .occlude()
-                .child(
-                    div().id("dlg").w(u(width.min(m.w - 40.0))).max_h(u(m.h - 60.0)).flex().flex_col().occlude().child(dialog_frame(
-                        title,
-                        close,
-                        div().id("dlgBody").flex().flex_col().max_h(u(m.h - 130.0)).overflow_y_scroll().child(body),
-                    )),
-                ),
+                .child(div().id("dlg").w(u(width.min(m.w - 40.0))).max_h(u(m.h - 60.0)).flex().flex_col().occlude().child(dialog_frame(
+                    title,
+                    close,
+                    div().id("dlgBody").flex().flex_col().max_h(u(m.h - 130.0)).overflow_y_scrollbar().child(body),
+                ))),
         )
     }
 
@@ -83,7 +82,7 @@ impl MainView {
                             .gap(u(8.))
                             .text_size(u(fs::SM))
                             .child(div().flex_none().text_color(rgb(pal::MUTED)).child("・"))
-                            .child(div().flex_1().child(n.as_str().unwrap_or("").to_string()))
+                            .child(div().flex_1().min_w_0().child(n.as_str().unwrap_or("").to_string()))
                     }))
             }))
             .into_any_element()
@@ -93,7 +92,11 @@ impl MainView {
         let dpi = self.s.dpi;
         let ruler = self.ruler.clone();
         let step = |n: u32, text: String| {
-            div().flex().gap(u(8.)).text_size(u(fs::SM)).child(div().flex_none().text_color(rgb(pal::MUTED)).child(format!("{n}.")))
+            div()
+                .flex()
+                .gap(u(8.))
+                .text_size(u(fs::SM))
+                .child(div().flex_none().text_color(rgb(pal::MUTED)).child(format!("{n}.")))
                 .child(div().flex_1().child(text))
         };
         div()
@@ -178,7 +181,10 @@ impl MainView {
                     .justify_end()
                     .gap(u(8.))
                     .child(btn("btnNameCancel", "キャンセル").on_click(cx.listener(|this, _, window, cx| this.close_top(window, cx))))
-                    .child(btn_primary("btnPresetOk", if rename { "名前を変える" } else { "登録" }).on_click(cx.listener(|this, _, window, cx| this.confirm_name(window, cx)))),
+                    .child(
+                        btn_primary("btnPresetOk", if rename { "名前を変える" } else { "登録" })
+                            .on_click(cx.listener(|this, _, window, cx| this.confirm_name(window, cx))),
+                    ),
             )
             .into_any_element()
     }

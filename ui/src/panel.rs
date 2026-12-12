@@ -28,14 +28,12 @@ impl MainView {
             .border_r_1()
             .border_color(rgb(pal::LINE))
             .child(self.nowline(cx))
-            .child(
-                seg().children(Kind::ALL.map(|k| {
-                    seg_btn(format!("tab-{}", k.key()), k.label(), kind == k).on_click(cx.listener(move |this, _, window, cx| {
-                        this.s.kind = k;
-                        this.changed(window, cx);
-                    }))
-                })),
-            )
+            .child(seg().children(Kind::ALL.map(|k| {
+                seg_btn(format!("tab-{}", k.key()), k.label(), kind == k).on_click(cx.listener(move |this, _, window, cx| {
+                    this.s.kind = k;
+                    this.changed(window, cx);
+                }))
+            })))
             .child(group("印の文字"))
             .when(kind == Kind::Date, |d| d.child(self.field("上段（部署・会社名）", Input::new(&self.in_dept).into_any_element())))
             .when(matches!(kind, Kind::Mitome | Kind::Date), |d| {
@@ -137,11 +135,13 @@ impl MainView {
         };
         let quick = DATE_PRESETS.iter().filter(|p| p.quick).map(|p| {
             let v = p.v;
-            chip(format!("dq-{v}"), ex(v), !own && cur == v).tooltip(tip(format!("書式 {v}"))).on_click(cx.listener(move |this, _, window, cx| {
-                this.own_date = false;
-                this.s.date_tpl = v.to_string();
-                this.changed(window, cx);
-            }))
+            chip(format!("dq-{v}"), ex(v), !own && cur == v).tooltip(tip(format!("書式 {v}"))).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.own_date = false;
+                    this.s.date_tpl = v.to_string();
+                    this.changed(window, cx);
+                },
+            ))
         });
         // 「ほかの形」: 残りの形と「自分で書く…」の一覧
         let more_sel = own || known.is_some_and(|p| !p.quick);
@@ -182,12 +182,10 @@ impl MainView {
         let more = div()
             .relative()
             .flex_none()
-            .child(
-                chip("dm".into(), more_text, more_sel).on_click(cx.listener(|this, _, _, cx| {
-                    this.more_open = !this.more_open;
-                    cx.notify();
-                })),
-            )
+            .child(chip("dm".into(), more_text, more_sel).on_click(cx.listener(|this, _, _, cx| {
+                this.more_open = !this.more_open;
+                cx.notify();
+            })))
             .when(more_open, |d| {
                 d.child(dismiss(window, cx.listener_fn_close_more())).child(float_below(false, menu_list("dateMore", items)))
             });
@@ -262,16 +260,16 @@ impl MainView {
 
     fn columns_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let cur = self.s.sq_cols.clone();
-        div().flex().flex_col().gap(u(4.)).child(label("列数")).child(
-            seg().children(["auto", "1", "2", "3", "4", "5"].into_iter().map(|v| {
-                seg_btn(format!("cols-{v}"), if v == "auto" { "自動".to_string() } else { format!("{v}列") }, cur == v).on_click(cx.listener(
-                    move |this, _, window, cx| {
+        div().flex().flex_col().gap(u(4.)).child(label("列数")).child(seg().children(["auto", "1", "2", "3", "4", "5"].into_iter().map(
+            |v| {
+                seg_btn(format!("cols-{v}"), if v == "auto" { "自動".to_string() } else { format!("{v}列") }, cur == v).on_click(
+                    cx.listener(move |this, _, window, cx| {
                         this.s.sq_cols = v.to_string();
                         this.changed(window, cx);
-                    },
-                ))
-            })),
-        )
+                    }),
+                )
+            },
+        )))
     }
 
     // ------------------------------------------------------------ 色・書体
@@ -342,49 +340,48 @@ impl MainView {
                     .into_any_element()
             })
             .collect();
-        div()
-            .flex()
-            .items_center()
-            .gap(u(8.))
-            .child(div().w(u(64.)).text_size(u(fs::SM)).child("書体"))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .child(
-                        div()
-                            .id("fontSel")
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(u(34.))
-                            .px(u(10.))
-                            .rounded(u(7.))
-                            .border_1()
-                            .border_color(rgb(pal::LINE))
-                            .bg(rgb(pal::PANEL))
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(rgb(pal::MUTED)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.font_open = !this.font_open;
-                                cx.notify();
-                            }))
-                            .child(cur)
-                            .child(div().text_color(rgb(pal::MUTED)).child("▾")),
-                    )
-                    .when(open, |d| d.child(dismiss(window, cx.listener_fn_close_font())).child(float_below(false, menu_list("fontList", items)))),
-            )
+        div().flex().items_center().gap(u(8.)).child(div().w(u(64.)).text_size(u(fs::SM)).child("書体")).child(
+            div()
+                .relative()
+                .flex_1()
+                .child(
+                    div()
+                        .id("fontSel")
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .h(u(34.))
+                        .px(u(10.))
+                        .rounded(u(7.))
+                        .border_1()
+                        .border_color(rgb(pal::LINE))
+                        .bg(rgb(pal::PANEL))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(rgb(pal::MUTED)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.font_open = !this.font_open;
+                            cx.notify();
+                        }))
+                        .child(cur)
+                        .child(div().text_color(rgb(pal::MUTED)).child("▾")),
+                )
+                .when(open, |d| {
+                    d.child(dismiss(window, cx.listener_fn_close_font())).child(float_below(false, menu_list("fontList", items)))
+                }),
+        )
     }
 }
 
+type CloseFn = Box<dyn Fn(&mut Window, &mut gpui::App) + 'static>;
+
 /// 「何も無い所を押すと閉じる」幕に渡す物（一覧を閉じる）。
 trait CloseFns {
-    fn listener_fn_close_more(&self) -> Box<dyn Fn(&mut Window, &mut gpui::App) + 'static>;
-    fn listener_fn_close_font(&self) -> Box<dyn Fn(&mut Window, &mut gpui::App) + 'static>;
+    fn listener_fn_close_more(&self) -> CloseFn;
+    fn listener_fn_close_font(&self) -> CloseFn;
 }
 
 impl CloseFns for Context<'_, MainView> {
-    fn listener_fn_close_more(&self) -> Box<dyn Fn(&mut Window, &mut gpui::App) + 'static> {
+    fn listener_fn_close_more(&self) -> CloseFn {
         let me = self.entity();
         Box::new(move |_, cx| {
             me.update(cx, |this, cx| {
@@ -393,7 +390,7 @@ impl CloseFns for Context<'_, MainView> {
             })
         })
     }
-    fn listener_fn_close_font(&self) -> Box<dyn Fn(&mut Window, &mut gpui::App) + 'static> {
+    fn listener_fn_close_font(&self) -> CloseFn {
         let me = self.entity();
         Box::new(move |_, cx| {
             me.update(cx, |this, cx| {

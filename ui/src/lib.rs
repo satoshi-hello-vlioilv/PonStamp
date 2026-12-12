@@ -31,6 +31,8 @@ impl Global for MainHandle {}
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
     theme::apply(cx);
+    // 送れる所（設定・更新履歴の窓）は、送れることがいつも見えるよう、棒を常に出す（探させない）
+    gpui_component::theme::Theme::set_scrollbar_mode(gpui_component::scroll::ScrollbarMode::Always, cx);
 }
 
 /// 窓への問い合わせの係を渡す（画面を作る前に）。

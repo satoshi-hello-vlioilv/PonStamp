@@ -2,36 +2,36 @@
 
 使う人・配る人向けの説明は [README.md](../README.md)、作業の決まりは [CLAUDE.md](../CLAUDE.md)。
 
-## 1. 役割の分け方（HTML＋Rust）
+## 1. 役割の分け方（Rust だけ）
 
 | 層 | 場所 | 受け持つこと |
 |---|---|---|
-| 画面 | `app/`（HTML・CSS・JS。ES モジュール。exe に埋め込む） | 印を描く（`stamp.js`）・入力と設定の画面（`app.js`・`settings.js`）・外との窓口（`backend.js`）・登録した印の並びを直す関数（`presets.js`）・ものさし（`ruler.js`）・画面の文字の大きさ（`zoom.js`） |
-| 部品 | `core/`（Rust・`ps_core`） | 窓に依らない処理（名前と版・保存・PNG の解像度・release.json と名乗りの形・配る ZIP・置き場を探す・取り込む・配る・ショートカットの決まり）。窓と道具が使う |
-| 窓 | `desktop/`（Rust・Tauri 2） | 窓・通知領域の常駐・1 つだけ起動・保存（解像度つき PNG）・クリップボード・Windows 起動時の常駐・ショートカット・配布と更新 |
-| 道具 | `tools/`（Rust の `ps-tools`・Node） | `cargo tools <命令>`: 配る ZIP（`build`・`notes`）・版の記録（`release`）・更新の通し（`verify`）・採点（`score`）・Windows 向けの確かめ（`wincheck`）・自己診断の結果（`selftest`）。Node: 撮影（`ui-*.mjs`）・画面と印影の評価関数（`*-eval.mjs`） |
+| 部品 | `core/`（`ps_core`） | 窓に依らない処理: 名前と版・保存・PNG の解像度・release.json と名乗りの形・配る ZIP・置き場を探す・取り込む・配る・ショートカットの決まり・**印影の描画**（`stamp/`: 字の輪郭〔ttf-parser・fontdb〕を tiny-skia で描く。かすれ・日付の書式・字の大きさの上限）・登録した印の並び（`presets`）・ものさし（`ruler`）。窓と道具が使う |
+| 画面と窓 | `ui/`（`ponstamp-ui`。GPUI・gpui-component） | 画面（`shell`＝画面全体・`panel`＝左の入力・`stage`＝真ん中の印と大きさと風合い・`rail`＝登録した印・`dialogs`・`settings`）。外との窓口は `api.rs` の `Backend`（本物の窓 `exe/backend.rs` と撮影・試験の `demo.rs` が同じ画面を使う）。exe（`exe/`）: 窓・通知領域の常駐・1 つだけ起動・保存（解像度つき PNG）・クリップボード・Windows 起動時の常駐・ショートカット・配布と更新・自己診断 |
+| 道具 | `tools/`（`ps-tools`） | `cargo tools <命令>`: 配る ZIP（`build`・`notes`）・版の記録（`release`）・更新の通し（`verify`）・採点（`score`）・Windows 向けの確かめ（`wincheck`）・自己診断の結果（`selftest`） |
 
-- 前の形（Flask の `app.py` がポート 8765 で画面を出し、Edge のアプリの窓で開く）をやめた。ポートを開かないので、プロキシ・ポートの取り合い・古いサーバーの残りが無い
-- Python は使わない（動くのにも、作る・確かめるのにも）。配る物は exe 1 つ。道具は Rust（窓と同じ部品 `ps_core` を使うので、
-  release.json・名乗りの形・名前の決まり・ZIP の作り方が窓の取り込みと食い違わない）。ブラウザを動かす撮影と画面の評価関数だけ Node
-- 画面は `backend.js` だけを通して外と話す。窓の中は Rust の命令（`invoke`）、ふつうのブラウザ（撮影・試し）では localStorage とダウンロードで代わりをする。
-  撮影では覚えの `demo` に窓の答え（版・常駐・更新・配布）を入れ、その状態の画面を見せる
+- 2.0.0 で、Web の画面（HTML・CSS・JS を Tauri の WebView に埋め込む形）から GPUI（GPU で描く Rust 製の画面）へ作り替えた。
+  WebView2 の準備が要らず、Python・Node も使わない（配る物は exe 1 つ。作る・確かめるのも Rust だけ）
+- 画面は `Backend`（`ui/src/api.rs`）だけを通して外と話す。撮影（`ui/examples/shoot.rs`）は `Demo` に窓の答え（版・常駐・更新・配布）を入れ、その状態の画面を
+  本物と同じ描き方（GPUI の `HeadlessAppContext`・Vulkan の lavapipe）で撮る。画面の大きさは全体の倍率 `u()` 1 つで決める
+- 印影は Rust で描く（`core/src/stamp`）。1.5 までの JavaScript の描き方と同じ配置の計算・同じ乱数（mulberry32）で、かすれの模様も同じ
+- ほかの OS（Linux）では、字体は fontdb が探す（日本語の字体が要る。CI は `fonts-ipafont`）。Windows は游ゴシック・MS 明朝などを使う
 
 ### Rust の中の分け方
 
-- Rust はワークスペース（最上位の `Cargo.toml`・`Cargo.lock`・`target/`。`core`・`desktop`・`tools`）。道具は窓（Tauri・WebKitGTK）を組まずに作れる
+- Rust はワークスペース（最上位の `Cargo.toml`・`Cargo.lock`・`target/`。`core`・`ui`・`tools`）。道具は窓（GPUI）を組まずに作れる
 - `ps_core`（`core/src/lib.rs`。窓に依らない・試験から直に呼ぶ）: `pack`（配る ZIP を作る）・ `brand`（名前と版）・`paths`（作業場所）・`store`（`state.json`）・`files`（保存）・
   `pngx`（pHYs・DIBV5）・`release`（置き場を探す）・`update`（写す・取り込む・入れ替える・戻す）・`distribute`（配る）・`install`（ショートカットの決まり）
-- exe（`desktop/src/main.rs` ほか）: `commands`（画面の命令）・`tray`（通知領域）・`shellmenu`（エクスプローラーの右クリック）・`updater`（裏の確かめ）・
+- exe（`ui/src/exe/main.rs` ほか）: `backend`（画面の命令の本物）・`toast`（知らせの小窓）・`winctl`（窓を出す・隠す）・`selftest`（自己診断）・`tray`（通知領域）・`shellmenu`（エクスプローラーの右クリック）・`updater`（裏の確かめ）・
   `lnk`（.lnk）・`clip`（クリップボード）・`autostart`（HKCU の Run）・`proc`（PID を待つ・名前で探す・終わらせる）・`locate`（場所と記録）
 - Windows の部品を直に呼ぶ所は `#[cfg(windows)] mod imp` に分け、ほかの OS では同じ決まりを小さなファイルで真似る（Linux の本物の窓で通しの確かめができる）
 
 ## 2. 名前と版（1 か所の定義）
 
 - `app/brand.json`: 名前（`name`・`subtitle`・`exe`）・目印 `app_id`（変えない）・作業場所の名前・前の形の置き場・更新の置き場の既定。
-  Rust（`brand.rs` が取り込む）・道具・画面が同じファイルを読む。`tauri.conf.json`・`Cargo.toml` との食い違いは `brand.rs` の試験が止める
-- `app/version.json`: 版・更新履歴・配った版の中身の要約（`release`）。配る物（`app/`・`core/`・`desktop/`・ワークスペースの `Cargo.toml`・`Cargo.lock`）を変えて
-  版を上げ忘れると `tools/src/release.rs` の試験が止める（`cargo tools release --release` で要約を書き、`desktop/Cargo.toml`・`tauri.conf.json`・
+  Rust（`brand.rs` が取り込む）・道具・画面が同じファイルを読む。`ui/Cargo.toml`（exe の名前・版）との食い違いは `brand.rs` の試験が止める
+- `app/version.json`: 版・更新履歴・配った版の中身の要約（`release`）。配る物（`app/`・`core/`・`ui/`・ワークスペースの `Cargo.toml`・`Cargo.lock`）を変えて
+  版を上げ忘れると `tools/src/release.rs` の試験が止める（`cargo tools release --release` で要約を書き、`ui/Cargo.toml`・
   `Cargo.lock` の窓の版もそろえる）。道具の部品を変えて `Cargo.lock` が変わったときも、配る物の作り方が変わりうるので版を上げる
 
 ## 3. 起動の流れ
@@ -83,7 +83,7 @@ LotScope と同じ形（入口 → 版ごとの写し）。
 
 ### 登録した印（並び・上書き・名前・削除）
 
-- 並び `[{name, s}]` を直すのは `presets.js` の純粋な関数（上書き・名前・前へ/後ろへ・削除・足す・変えたか・Ctrl+番号）。どれも新しい並びを返し、
+- 並び `[{name, s}]` を直すのは `core/src/presets.rs` の純粋な関数（上書き・名前・前へ/後ろへ・削除・足す・変えたか・Ctrl+番号）。どれも新しい並びを返し、
   同じ名前を断る（同じ名前があると、どれを呼ぶか分からない。上書きは「いまの印」の行の「上書き」で明示する）
 - 「変えたか」は、呼び出した直後の印（書体の置き換えなどを済ませた形）を控えに取り、いまの印と比べる（地・解像度は数えない）。
   控えを保存した値にしないのは、呼び出した時点で値が整えられ、何もしなくても「変更あり」になるため
@@ -91,18 +91,18 @@ LotScope と同じ形（入口 → 版ごとの写し）。
 
 ## 5. 保存とクリップボード（解像度）
 
-画面の canvas が作る PNG には解像度が無く、Word などは 96 dpi と見なす（600 dpi・10.5mm の 248px が 65.6mm になる）。そこで:
+Web の画面（1.5 まで）の canvas が作る PNG には解像度が無かった。Rust で描く 2.0 でも、書き出しで解像度を書く決まりは同じ。PNG には解像度が無く、Word などは 96 dpi と見なす（600 dpi・10.5mm の 248px が 65.6mm になる）。そこで:
 
 - 保存: Rust が PNG の `IHDR` の直後に `pHYs`（1 m あたりの点）を書く（前の `pHYs` は外す）。自己診断が書いた PNG を読み戻して確かめる
 - コピー（Windows）: 登録した形「PNG」（透明・`pHYs` つき）と `CF_DIBV5`（BGRA・下から上・`XPelsPerMeter` つき。まったく透明な画素は白）を置く。
-  WebView の `navigator.clipboard` は画像を作り直して解像度を落とすので使わない（ほかの OS は使う）
+  （1.5 までは WebView の `navigator.clipboard` が画像を作り直して解像度を落とすので使わなかった）
 - 各 Office アプリが貼り付けのとき、どちらの形のどの解像度を読むかは確かめていない（README に書いた）。利用者が確かめられるよう、
-  幅 50mm のものさし（`ruler.js`。1mm ごとの目盛り・白地）を印と同じ道でコピー・保存できる。`tools/ruler-eval.mjs` が、解像度ごとの画素の数と
+  幅 50mm のものさし（`core/src/ruler.rs`。1mm ごとの目盛り・白地）を印と同じ道でコピー・保存できる。`core` の試験が、解像度ごとの画素の数と
   目盛りの位置（どの線も半画素以内）を確かめる
 
 ## 6. 印影の精度
 
-`tools/stamp-eval.mjs`（評価関数）が見本 16 種（1〜15 字・平たい字・込み入った字・長い上段・英字）を本物の描き方で描き、枠と字を描き分けて測る:
+`core/tests/stamp_eval.rs`（評価関数）が見本 16 種（1〜15 字・平たい字・込み入った字・長い上段・英字）を本物の描き方で描き、枠と字を描き分けて測る:
 
 | 物差し | 基準 | 根拠 |
 |---|---|---|
@@ -123,7 +123,7 @@ LotScope と同じ形（入口 → 版ごとの写し）。
 - 字の大きさ（`textSize`・%）: 小さくするときは並べ方が決めた字の箱をその場で縮め、大きくするときは字の並び全体を印の中心から広げる
   （箱の位置も同じ倍率で外へ。字どうしの間も同じ割合で広がるので、字が重ならない）。100% は字と枠の隙間を保つ大きさ。
   上限は「少しはみ出る程度まで」（利用者が決めた。2026-11-04）: 字は枠の線に重なってよく、印の外形の外へは枠の太さの半分まで（既定の枠 4% → 2%）しか出ず、
-  画像の端で切れず、字の箱どうしが重ならない、いちばん大きい所。`tools/textsize-eval.mjs` が見本ごとに 100〜200% を 5 刻みで測って出し、`TEXT_SIZE.max` と食い違えば止める
+  画像の端で切れず、字の箱どうしが重ならない、いちばん大きい所。`core/tests/stamp_eval.rs` が見本ごとに 100〜200% を 5 刻みで測って出し、`TEXT_SIZE.max` と食い違えば止める
   （認印 125%・日付印 125%・角印 115%。前は隙間の基準の中で 110%・110%・100%。
   初めは箱をその場で広げて測り 135%・135%・130% としたが、2 字以上で隣の字に食い込んでいた〈作った後の見本で見つけた〉ので、並び全体を広げる形に直し、字の重なりも測るようにした）
 - 日付（`dateTpl`）: Excel の表示形式と同じ記号で書く書式（yyyy・yy・e・ee・g・gg・ggg・m・mm・d・dd・aaa・aaaa。"…" の中はそのまま）。
@@ -131,7 +131,7 @@ LotScope と同じ形（入口 → 版ごとの写し）。
   1.4 までの形（`dateFmt` × `dateSep` × `pad`）は `merge` が書式に直して引き継ぐ（登録した印も）
 - かすれ（利用者が決めた: 字が読めなくならないよう、枠の縁が欠ける形にする。2026-11-04）: 枠と字を分けて描き、それぞれのインクの縁からの近さ
   （ならしたインクの薄さ）と模様（大・中・細かい 3 つの粗さ）を足して境を越えた所を欠く。欠けは縁から内へ塊で食い込み、強さに沿って深く・多くなる。
-  字には枠の 0.4 倍だけ効かせる（縁が少し荒れるだけ）。`tools/kasure-eval.mjs` が 3 種類の印 × 模様 4 通りで、枠と字の欠けと、欠けが縁からか（地とつながるか）を測る
+  字には枠の 0.4 倍だけ効かせる（縁が少し荒れるだけ）。`core/tests/stamp_eval.rs` が 3 種類の印 × 模様 4 通りで、枠と字の欠けと、欠けが縁からか（地とつながるか）を測る
 
 | 物差し | 基準 | 直す前（1.4） | 直した後 |
 |---|---|---|---|
@@ -146,12 +146,13 @@ LotScope と同じ形（入口 → 版ごとの写し）。
 
 ## 7. 確かめ方
 
-- `push 前の確かめ`（CLAUDE.md）: 構文・lint・試験（Rust: 部品・窓・道具 70 件ほど。道具の試験は版の上げ忘れ・配る ZIP の形・採点の決め方も確かめる）
-- 自己診断（`PONSTAMP_SELFTEST=<結果>`）: 本物の窓で、描く・mm と dpi どおりの画素の数・解像度つきの保存（Rust が読み戻す）・クリップボード（印・ものさし）・登録した印・画面のエラー
-- 画面の評価関数（Node）: `presets-eval.mjs`（並びを直す関数）・`ruler-eval.mjs`（ものさしの精度）・`presets-flow-eval.mjs`（本物の Chromium で押す:
-  1 手でコピー・Ctrl+番号・変更あり・上書き・名前・並べ替え・削除と元に戻す・ものさし。21 項目）
+- `push 前の確かめ`（CLAUDE.md）: 型・lint・試験（Rust: 部品・窓・道具。道具の試験は版の上げ忘れ・配る ZIP の形・採点の決め方も確かめる）
+- 自己診断（`PONSTAMP_SELFTEST=<結果>`）: 本物の窓で、描く・mm と dpi どおりの画素の数・解像度つきの保存（Rust が読み戻す）・クリップボード（印・ものさし）・登録した印・コピーの押下・画面の落ち（panic）
+- 画面の評価: `cargo run -p ponstamp-ui --example shoot -- <出力> --sizes 1728x1152,1536x864,1280x720` が状態ごと（はじめ・日付・角印・自分で書く日付・変更あり・メニュー・名前・ものさし・設定・配布・履歴・大きい字・濃い紙）の画像を撮る。
+  並びを直す関数・ものさし・日付・字の大きさ・かすれ・字のゆがみは Rust の試験（`core`）
+- 字体が無い環境では評価関数が測れないので、`PS_REQUIRE_FONTS=1`（CI）で、字体が無ければ失敗にする
 - 更新の通し（`cargo tools verify`）: 共有から写る → 裏で取り込む → 開き直すと入れ替わる（控えが残る・共有を指すショートカットが直る）→ 閉じている間に置いた版が 1 回で入る →
   起動できない版は次に開くと戻り印が付く → 配る版を戻す → 新しい PC が配る入口から入る → 古い版が常駐している間に新しい版の exe を開くと新しい版に代わる →
   共有は 1 ファイルも変わらない・窓が残らない（20 項目）
-- CI: `ci.yml`（Linux・WebKitGTK）と `desktop.yml`（Windows・WebView2。本番の exe・自己診断・更新の通し・配る ZIP・main では Releases へ）
-- Windows だけのコード: `cargo tools wincheck`（Linux から Windows 向けに clippy）
+- CI: `ci.yml`（Linux・GPUI を Vulkan の lavapipe で動かす）と `desktop.yml`（Windows。本番の exe・自己診断・更新の通し・配る ZIP・main では Releases へ）
+- Windows だけのコード: `cargo tools wincheck`（Linux から窓 `ui/` を Windows 向けに clippy。GPUI は Linux から Windows 向けに組める）

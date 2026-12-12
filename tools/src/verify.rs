@@ -4,7 +4,7 @@
 //! cargo tools verify --exe <作った exe> [--work <作業フォルダ>] [--keep]
 //! ```
 //! 利用者の PC を真似る: 作業場所（PONSTAMP_LOCAL_ROOT）はまっさら、配る形は共有を真似たフォルダ、更新の置き場は BOX を真似たフォルダ。
-//! 窓は自己診断（PONSTAMP_SELFTEST）で起こし、結果のファイル（desktop/src/selftest.js と main.rs の selftest_finish が書く）を読む。
+//! 窓は自己診断（PONSTAMP_SELFTEST）で起こし、結果のファイル（ui/src/exe/selftest.rs が書く）を読む。
 //!
 //! 1. 共有の exe を開く → この PC の app へ写り、版ごとの写しの窓で開く。使っている間に置き場の次の版（+1）を取り込む（ready）。ショートカットを尋ねる
 //! 2. app の exe（ショートカットの行き先）を開く → 起動の最初に +1 へ入れ替わり、その版で開く。直前の版は控えに。共有を指すショートカットはこの PC の app に直る

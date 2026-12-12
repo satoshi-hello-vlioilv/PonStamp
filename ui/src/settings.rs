@@ -62,7 +62,9 @@ fn update_line(u: &Value) -> (u32, &'static str, String) {
     let ver = |k: &str| ver_text(u[k].as_str().unwrap_or(""));
     match st {
         "ready" => (pal::FOCUS, "↑", format!("{} を取り込みました。開き直すと新しい版になります", ver("ready"))),
-        "latest" => (0x1a7f4b, "✓", u["detail"].as_str().map(str::to_string).unwrap_or_else(|| format!("いまの版 {} が最新です", ver("current")))),
+        "latest" => {
+            (0x1a7f4b, "✓", u["detail"].as_str().map(str::to_string).unwrap_or_else(|| format!("いまの版 {} が最新です", ver("current"))))
+        }
         "checking" | "idle" => (pal::MUTED, "…", "置き場を確かめています…".into()),
         "staging" => (pal::MUTED, "…", format!("新しい版 {} を取り込んでいます…", u["detail"].as_str().unwrap_or(""))),
         "error" => (pal::ACCENT, "!", u["problem"].as_str().unwrap_or("確かめられませんでした").to_string()),
@@ -144,7 +146,12 @@ impl MainView {
 
     /// フォルダを選ぶ窓（選んだら done に渡す）。
     fn pick_folder(&mut self, done: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("保存先のフォルダを選ぶ".into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("保存先のフォルダを選ぶ".into()),
+        });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
                 if let Some(p) = paths.first() {
@@ -178,10 +185,14 @@ impl MainView {
                 |me, dir, cx| {
                     me.in_out.update(cx, |_, _| {});
                     let patch = Map::from_iter([("outputDir".to_string(), json!(dir))]);
-                    me.act(cx, move |b| b.set_settings(patch), |me, r, cx| {
-                        me.st["outputDir"] = r["outputDir"].clone();
-                        me.say("保存先を変えました", false, cx);
-                    });
+                    me.act(
+                        cx,
+                        move |b| b.set_settings(patch),
+                        |me, r, cx| {
+                            me.st["outputDir"] = r["outputDir"].clone();
+                            me.say("保存先を変えました", false, cx);
+                        },
+                    );
                 },
                 cx,
             )
@@ -258,7 +269,10 @@ impl MainView {
                 row(
                     "常駐",
                     vec![
-                        line(vec![knob.into_any_element(), div().text_size(u(fs::SM)).child("Windows 起動時に、通知領域（右下）に常駐する").into_any_element()]),
+                        line(vec![
+                            knob.into_any_element(),
+                            div().text_size(u(fs::SM)).child("Windows 起動時に、通知領域（右下）に常駐する").into_any_element(),
+                        ]),
                         hint(if can {
                             "窓を閉じても通知領域に残ります。終了は通知領域のアイコンを右クリック。"
                         } else {
@@ -273,7 +287,11 @@ impl MainView {
                         div()
                             .text_size(u(fs::SM))
                             .text_color(rgb(if links > 0 { 0x1a7f4b } else { pal::MUTED }))
-                            .child(if links > 0 { format!("✓ {links} か所にあります") } else { "– まだありません".into() })
+                            .child(if links > 0 {
+                                format!("✓ {links} か所にあります")
+                            } else {
+                                "– まだありません".into()
+                            })
                             .into_any_element(),
                         if installed {
                             btn_small("btnShortcut", if links > 0 { "作り直す" } else { "デスクトップとスタートに作る" })
@@ -427,7 +445,12 @@ impl MainView {
                 .flex()
                 .flex_col()
                 .gap(u(6.))
-                .child(div().text_size(u(fs::SM)).text_color(rgb(pal::ACCENT)).child(format!("! {}", r["why"].as_str().unwrap_or("置き場に届きません"))))
+                .child(
+                    div()
+                        .text_size(u(fs::SM))
+                        .text_color(rgb(pal::ACCENT))
+                        .child(format!("! {}", r["why"].as_str().unwrap_or("置き場に届きません"))),
+                )
                 .child(hint("先に「更新」の「更新の置き場」を決めてください。"))
                 .into_any_element();
         }
@@ -435,14 +458,19 @@ impl MainView {
         let busy = self.release_busy;
         let versions_name = r["names"]["versions"].as_str().unwrap_or("versions").to_string();
         let entry = r["entry"]["path"].as_str().map(str::to_string);
-        let place = btn_primary_small("btnPlace", if busy { "置いています…" } else { "ZIP から版を置く…" }).on_click(cx.listener(|this, _, _, cx| this.place_zip(cx)));
+        let place = btn_primary_small("btnPlace", if busy { "置いています…" } else { "ZIP から版を置く…" })
+            .on_click(cx.listener(|this, _, _, cx| this.place_zip(cx)));
         let names = div()
             .flex()
             .flex_wrap()
             .items_end()
             .gap(u(8.))
-            .child(div().flex().flex_col().gap(u(2.)).child(hint("アプリのフォルダ")).child(div().w(u(180.)).child(Input::new(&self.in_relf))))
-            .child(div().flex().flex_col().gap(u(2.)).child(hint("版を置くフォルダ")).child(div().w(u(180.)).child(Input::new(&self.in_verf))))
+            .child(
+                div().flex().flex_col().gap(u(2.)).child(hint("アプリのフォルダ")).child(div().w(u(180.)).child(Input::new(&self.in_relf))),
+            )
+            .child(
+                div().flex().flex_col().gap(u(2.)).child(hint("版を置くフォルダ")).child(div().w(u(180.)).child(Input::new(&self.in_verf))),
+            )
             .child(btn_small("btnNames", "保存").on_click(cx.listener(|this, _, _, cx| this.save_names(cx))));
         div()
             .flex()
@@ -501,7 +529,12 @@ impl MainView {
         if self.release_busy {
             return;
         }
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("版の ZIP を選ぶ".into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("版の ZIP を選ぶ".into()),
+        });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -551,7 +584,11 @@ impl MainView {
                 .text_size(u(fs::SM))
                 .when(missing, |d| d.text_color(rgb(pal::MUTED)))
                 .child(div().font_family(mono_font()).child(name))
-                .when(on, |d| d.child(div().px(u(6.)).rounded_full().bg(rgb(pal::ACCENT)).text_color(rgb(0xffffff)).text_size(u(fs::XS)).child("配布中")))
+                .when(on, |d| {
+                    d.child(
+                        div().px(u(6.)).rounded_full().bg(rgb(pal::ACCENT)).text_color(rgb(0xffffff)).text_size(u(fs::XS)).child("配布中"),
+                    )
+                })
                 .child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(what))
                 .children(acts)
                 .into_any_element()
@@ -559,8 +596,26 @@ impl MainView {
         let versions: Vec<Value> = r["versions"].as_array().cloned().unwrap_or_default();
         let (ins, old): (Vec<Value>, Vec<Value>) = versions.into_iter().partition(|v| v["inVersions"] != false);
         let mut rows: Vec<AnyElement> = vec![
-            item(0, format!("{found}{sep}"), if r["adjusted"] == true { "更新の置き場（この PC での見え方で探した）".into() } else { "更新の置き場（「更新」で決める）".into() }, false, false, None),
-            item(1, format!("{}{sep}", Some(tail(&r["appFolder"])).filter(|t| !t.is_empty()).unwrap_or_else(|| "PonStamp".into())), "アプリのフォルダ".into(), false, false, None),
+            item(
+                0,
+                format!("{found}{sep}"),
+                if r["adjusted"] == true {
+                    "更新の置き場（この PC での見え方で探した）".into()
+                } else {
+                    "更新の置き場（「更新」で決める）".into()
+                },
+                false,
+                false,
+                None,
+            ),
+            item(
+                1,
+                format!("{}{sep}", Some(tail(&r["appFolder"])).filter(|t| !t.is_empty()).unwrap_or_else(|| "PonStamp".into())),
+                "アプリのフォルダ".into(),
+                false,
+                false,
+                None,
+            ),
             item(
                 2,
                 format!("{}・app.json", r["distributed"]["entry"].as_str().unwrap_or("PonStamp.exe")),
@@ -572,12 +627,23 @@ impl MainView {
             item(
                 2,
                 "distribute.json".into(),
-                if dist.is_empty() { "配る版の覚え（配ると作る）".into() } else { format!("配る版の覚え（{}）", ver_text(dist)) },
+                if dist.is_empty() {
+                    "配る版の覚え（配ると作る）".into()
+                } else {
+                    format!("配る版の覚え（{}）", ver_text(dist))
+                },
                 dist.is_empty(),
                 false,
                 None,
             ),
-            item(2, format!("{}{sep}", Some(tail(&r["versionsFolder"])).filter(|t| !t.is_empty()).unwrap_or_else(|| "versions".into())), "版を置くフォルダ".into(), ins.is_empty(), false, None),
+            item(
+                2,
+                format!("{}{sep}", Some(tail(&r["versionsFolder"])).filter(|t| !t.is_empty()).unwrap_or_else(|| "versions".into())),
+                "版を置くフォルダ".into(),
+                ins.is_empty(),
+                false,
+                None,
+            ),
         ];
         let verrow = |me: &mut Self, depth: usize, v: &Value, note: &str, cx: &mut Context<Self>| -> AnyElement {
             let ver = v["version"].as_str().unwrap_or("").to_string();
@@ -585,7 +651,12 @@ impl MainView {
                 note.to_string(),
                 when(v["placedAt"].as_str().unwrap_or("")),
                 bytes(v["bytes"].as_f64().unwrap_or(0.0)),
-                [v["placedBy"].as_str().unwrap_or(""), v["placedPc"].as_str().unwrap_or("")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("・"),
+                [v["placedBy"].as_str().unwrap_or(""), v["placedPc"].as_str().unwrap_or("")]
+                    .iter()
+                    .filter(|s| !s.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join("・"),
             ]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -601,48 +672,68 @@ impl MainView {
                     div()
                         .flex()
                         .gap(u(6.))
-                        .child(btn_small(format!("dist-{ver}"), if back { "この版に戻す" } else { "この版を配る" }).tooltip(tip("配る版にする")).on_click(cx.listener(move |this, _, _, cx| {
-                            let v = v1.clone();
-                            this.act(
-                                cx,
-                                move |b| b.release_distribute(&v),
-                                |me, x, cx| {
-                                    let notes: Vec<String> = x["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
-                                    me.say(if notes.is_empty() { format!("版 {} を配りました", x["version"].as_str().unwrap_or("")) } else { notes.join(" ") }, false, cx);
-                                    me.load_release(cx);
-                                },
-                            );
-                        })))
-                        .child(btn_small(format!("rm-{ver}"), if armed { "もう一度押すと消す" } else { "消す" }).on_click(cx.listener(move |this, _, _, cx| {
-                            if this.armed_remove.as_deref() != Some(v2.as_str()) {
-                                this.armed_remove = Some(v2.clone());
-                                let who = v2.clone();
-                                cx.spawn(async move |this, cx| {
-                                    cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
-                                    this.update(cx, |me, cx| {
-                                        if me.armed_remove.as_deref() == Some(who.as_str()) {
-                                            me.armed_remove = None;
-                                            cx.notify();
-                                        }
-                                    })
-                                    .ok();
-                                })
-                                .detach();
-                                cx.notify();
-                                return;
-                            }
-                            this.armed_remove = None;
-                            let v = v2.clone();
-                            this.act(
-                                cx,
-                                move |b| b.release_remove(&v),
-                                |me, x, cx| {
-                                    me.say(format!("版 {} を消しました", x["version"].as_str().unwrap_or("")), false, cx);
-                                    me.load_release(cx);
-                                },
-                            );
-                        }))
-                        .into_any_element()),
+                        .child(
+                            btn_small(format!("dist-{ver}"), if back { "この版に戻す" } else { "この版を配る" })
+                                .tooltip(tip("配る版にする"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let v = v1.clone();
+                                    this.act(
+                                        cx,
+                                        move |b| b.release_distribute(&v),
+                                        |me, x, cx| {
+                                            let notes: Vec<String> = x["notes"]
+                                                .as_array()
+                                                .into_iter()
+                                                .flatten()
+                                                .filter_map(|n| n.as_str().map(str::to_string))
+                                                .collect();
+                                            me.say(
+                                                if notes.is_empty() {
+                                                    format!("版 {} を配りました", x["version"].as_str().unwrap_or(""))
+                                                } else {
+                                                    notes.join(" ")
+                                                },
+                                                false,
+                                                cx,
+                                            );
+                                            me.load_release(cx);
+                                        },
+                                    );
+                                })),
+                        )
+                        .child(
+                            btn_small(format!("rm-{ver}"), if armed { "もう一度押すと消す" } else { "消す" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.armed_remove.as_deref() != Some(v2.as_str()) {
+                                        this.armed_remove = Some(v2.clone());
+                                        let who = v2.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+                                            this.update(cx, |me, cx| {
+                                                if me.armed_remove.as_deref() == Some(who.as_str()) {
+                                                    me.armed_remove = None;
+                                                    cx.notify();
+                                                }
+                                            })
+                                            .ok();
+                                        })
+                                        .detach();
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.armed_remove = None;
+                                    let v = v2.clone();
+                                    this.act(
+                                        cx,
+                                        move |b| b.release_remove(&v),
+                                        |me, x, cx| {
+                                            me.say(format!("版 {} を消しました", x["version"].as_str().unwrap_or("")), false, cx);
+                                            me.load_release(cx);
+                                        },
+                                    );
+                                }))
+                                .into_any_element(),
+                        ),
                 )
                 .map(|d| d.into_any_element())
             };
@@ -680,11 +771,20 @@ impl MainView {
             "版",
             vec![line(vec![
                 div().text_size(u(fs::SM)).child(ver_text(i["version"].as_str().unwrap_or(""))).into_any_element(),
-                btn_small("btnHistory", "更新履歴").on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::History, window, cx))).into_any_element(),
+                btn_small("btnHistory", "更新履歴")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::History, window, cx)))
+                    .into_any_element(),
             ])],
         )];
         rows.push(if installed {
-            row("作業場所", vec![div().font_family(mono_font()).text_size(u(fs::SM)).child(i["root"].as_str().unwrap_or("").to_string()).into_any_element()])
+            row(
+                "作業場所",
+                vec![div()
+                    .font_family(mono_font())
+                    .text_size(u(fs::SM))
+                    .child(i["root"].as_str().unwrap_or("").to_string())
+                    .into_any_element()],
+            )
         } else {
             row("動き方", vec![hint("この PC へ写さずに動いています").into_any_element()])
         });

@@ -41,7 +41,8 @@ fn main() {
             let win = cx
                 .open_window(size(px(w), px(h)), move |window, cx| {
                     ps_ui::init(cx);
-                    let demo: Arc<dyn ps_ui::api::Backend> = if first { Arc::new(Demo::first(version)) } else { Arc::new(Demo::new(version)) };
+                    let demo: Arc<dyn ps_ui::api::Backend> =
+                        if first { Arc::new(Demo::first(version)) } else { Arc::new(Demo::new(version)) };
                     ps_ui::connect(cx, demo);
                     ps_ui::main_view(window, cx)
                 })

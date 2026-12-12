@@ -1,6 +1,6 @@
 [package]
 name = "ponstamp-ui"
-version = "1.5.0"
+version = "2.0.0"
 description = "PonStamp（電子印メーカー）の画面（GPUI）"
 edition = "2021"
 rust-version = "1.100"
@@ -10,6 +10,16 @@ publish = false
 [lib]
 name = "ps_ui"
 path = "src/lib.rs"
+
+# exe の名前は app/brand.json の exe と同じ（core の brand.rs の試験が食い違いを止める）
+[[bin]]
+name = "PonStamp"
+path = "src/exe/main.rs"
+
+[build-dependencies]
+# Windows の exe にアイコンと版の情報を埋め込む・brand.json を読む
+embed-resource = "3.0"
+serde_json = "1"
 
 [dependencies]
 ps_core = { package = "ps-core", path = "../core" }
@@ -22,6 +32,21 @@ serde_json = "1"
 image = { version = "0.25", default-features = false }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 窓を開く（この OS の描き手と字の仕組み）
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
+# 窓を出す・隠す（src/exe/winctl.rs）・ショートカット（lnk.rs）・クリップボード（clip.rs）・Windows 起動時の常駐（autostart.rs）・
+# プロセスを待つ・探す・終わらせる（proc.rs）・右クリックのメニュー（shellmenu.rs）・通知領域（tray.rs）。
+# windows の版は GPUI が使っている物に合わせる
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation", "Win32_System_Threading", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem",
+  "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_Graphics_Gdi", "Win32_System_Registry",
+  "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging",
+] }
+raw-window-handle = "0.6"
+tray-icon = { version = "0.21", default-features = false }
+
 [dev-dependencies]
 # 撮影の道具（examples/shoot.rs）: 窓を出さずに描いて PNG にする（wgpu の描き手・試しの仕組み）
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "test-support"] }

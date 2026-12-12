@@ -10,8 +10,8 @@ use crate::widgets::{btn_primary_small, btn_quiet, btn_small, tip};
 use gpui::prelude::*;
 use gpui::Focusable;
 use gpui::{
-    div, rgb, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent, RenderImage, Task,
-    Window,
+    div, rgb, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent, RenderImage,
+    Task, Window,
 };
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
@@ -127,6 +127,7 @@ const SL_TEXT: usize = 1;
 const SL_BORDER: usize = 2;
 const SL_BOLD: usize = 3;
 const SL_KASURE: usize = 4;
+#[allow(dead_code)]
 const SL_TILT: usize = 5;
 
 fn text_input(window: &mut Window, cx: &mut Context<MainView>, placeholder: &str) -> Entity<InputState> {
@@ -151,7 +152,7 @@ impl MainView {
         if !fonts.iter().any(|(f, _)| *f == s.font) {
             s.font = fonts[0].0.clone();
         }
-        let zoom = st["zoom"].as_u64().map(|v| v as u32).filter(|v| ZOOM_STEPS.contains(v)).unwrap_or(100);
+        let zoom = st["zoom"].as_str().and_then(|v| v.parse::<u32>().ok()).filter(|v| ZOOM_STEPS.contains(v)).unwrap_or(100);
         theme::set_zoom(zoom);
         theme::apply(cx);
         let (lo, hi) = s.kind.range();
@@ -267,7 +268,8 @@ impl MainView {
         cx.subscribe_in(&self.in_color, window, |this, _, ev: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Change(Some(c)) = ev {
                 let c: gpui::Rgba = (*c).into();
-                let hex = format!("#{:02x}{:02x}{:02x}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8);
+                let hex =
+                    format!("#{:02x}{:02x}{:02x}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8);
                 if this.s.color != hex {
                     this.s.color = hex;
                     this.changed(window, cx);
@@ -316,7 +318,9 @@ impl MainView {
         let date = if s.date_auto || s.date.is_empty() { chrono::Local::now().format("%Y-%m-%d").to_string() } else { s.date.clone() };
         set(&self.in_date, &date, window, cx);
         // 書式の箱は、外から書式が変わったとき（札・登録した印の呼び出し）だけ書き直す
-        if self.in_tpl.read(cx).value().as_ref() != s.date_tpl && (self.shown_tpl != s.date_tpl || !self.in_tpl.read(cx).focus_handle(cx).is_focused(window)) {
+        if self.in_tpl.read(cx).value().as_ref() != s.date_tpl
+            && (self.shown_tpl != s.date_tpl || !self.in_tpl.read(cx).focus_handle(cx).is_focused(window))
+        {
             self.in_tpl.update(cx, |st, cx| st.set_value(s.date_tpl.clone(), window, cx));
         }
         self.shown_tpl = s.date_tpl.clone();
@@ -370,7 +374,9 @@ impl MainView {
             224.0
         };
         let notices = if self.notes().is_empty() { 0.0 } else { 70.0 };
-        let stage = 640.0_f32.min(h - 340.0 - notices).min(box_w - side).max(160.0);
+        // 印の下の並び（寸法・地・ボタン・説明・リンク）の高さ。幅が狭いと、ボタンが 2 段に折り返す分だけ高くなる
+        let below = if box_w - side < 330.0 { 385.0 } else { 340.0 };
+        let stage = 640.0_f32.min(h - below - notices).min(box_w - side).max(160.0);
         Metrics { w, h, rail, panel, stage, wide_rail }
     }
 
@@ -390,7 +396,7 @@ impl MainView {
         self.want_side = 0;
         let b = api(cx).0;
         std::thread::spawn(move || {
-            let _ = b.set_settings(Map::from_iter([("zoom".to_string(), json!(v))]));
+            let _ = b.set_settings(Map::from_iter([("zoom".to_string(), json!(v.to_string()))]));
         });
         self.sync_inputs(window, cx);
         cx.notify();
@@ -457,7 +463,13 @@ impl MainView {
     fn say_with(&mut self, text: impl Into<String>, err: bool, undo: Option<Undo>, cx: &mut Context<Self>) {
         let long = undo.is_some();
         self.toast = Some(Toast { text: text.into(), err, undo });
-        let secs = if long { 8000 } else if err { 5000 } else { 2600 };
+        let secs = if long {
+            8000
+        } else if err {
+            5000
+        } else {
+            2600
+        };
         self.toast_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(secs)).await;
             this.update(cx, |me, cx| {
@@ -487,13 +499,14 @@ impl MainView {
         cx.spawn(async move |this, cx| {
             let native = task.await?;
             if !native {
-                this.update(cx, |_, cx| cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)))).map_err(|e| e.to_string())?;
+                this.update(cx, |_, cx| cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes))))
+                    .map_err(|e| e.to_string())?;
             }
             Ok(())
         })
     }
 
-    pub(crate) fn copy_stamp(&mut self, cx: &mut Context<Self>) {
+    pub fn copy_stamp(&mut self, cx: &mut Context<Self>) {
         let s = self.s.clone();
         cx.spawn(async move |this, cx| {
             let r = async {
@@ -582,7 +595,7 @@ impl MainView {
         self.presets = list;
         let v = presets::to_value(&self.presets);
         cx.spawn(async move |this, cx| {
-            let r = this.update(cx, |_, cx| run(cx, move |b| b.save_presets(v))).map(|t| t).ok();
+            let r = this.update(cx, |_, cx| run(cx, move |b| b.save_presets(v))).ok();
             let r = match r {
                 Some(t) => t.await,
                 None => return,
@@ -768,9 +781,57 @@ impl MainView {
         KASURE_DEFAULT
     }
 
-    /// 窓を開いたあとの寸法（撮影・試験が見る）。
+    /// いまの印の設定（撮影・試験・自己診断が見る）。
     pub fn current_settings(&self) -> &Settings {
         &self.s
+    }
+
+    /// プレビューの絵ができているか（自己診断）。
+    pub fn has_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// いま出ている知らせの字と、失敗の知らせか（自己診断）。
+    pub fn toast_text(&self) -> Option<(String, bool)> {
+        self.toast.as_ref().map(|t| (t.text.clone(), t.err))
+    }
+
+    /// 窓が出た（通知領域から前に出した）: 日付が変わっていれば描き直す。
+    pub fn on_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.s.kind == Kind::Date && self.s.date_auto {
+            self.changed(window, cx);
+        }
+    }
+
+    /// 通知領域・右クリックのメニューの「押すとコピー」: which = 登録した印の番号 | "last"（いま作っている印）。
+    /// 窓が隠れていても分かるよう、結果は窓の知らせにも出す。
+    pub fn copy_for(&mut self, which: &str, cx: &mut Context<Self>) {
+        let (name, s) = if which == "last" {
+            ("いま作っている印".to_string(), self.s.clone())
+        } else {
+            match which.parse::<usize>().ok().and_then(|i| self.presets.get(i)) {
+                Some(p) => (p.name.clone(), Settings { dpi: self.s.dpi, bg: self.s.bg.clone(), ..p.s.clone() }),
+                None => return,
+            }
+        };
+        cx.spawn(async move |this, cx| {
+            let r = async {
+                let png = cx.background_executor().spawn(async move { export_png(&s) }).await?;
+                let dpi = this.read_with(cx, |me, _| me.s.dpi).map_err(|e| e.to_string())?;
+                this.update(cx, |_, cx| Self::put_clipboard(png, dpi, cx)).map_err(|e| e.to_string())?.await
+            }
+            .await;
+            this.update(cx, |me, cx| {
+                let (text, err) = match r {
+                    Ok(()) => (format!("「{name}」をコピーしました。貼り付け先で Ctrl+V"), false),
+                    Err(e) => (format!("コピーできませんでした：{e}"), true),
+                };
+                api(cx).0.notify(&text);
+                me.say(text, err, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 
@@ -811,7 +872,8 @@ impl MainView {
     // ------------------------------------------------------------ 見出しの帯
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let version = self.st["info"]["version"].as_str().filter(|v| !v.is_empty()).map(|v| format!("ver {v}")).unwrap_or_else(|| "ver —".into());
+        let version =
+            self.st["info"]["version"].as_str().filter(|v| !v.is_empty()).map(|v| format!("ver {v}")).unwrap_or_else(|| "ver —".into());
         let steps = self.zoom_steps(window);
         let pos = steps.iter().position(|&v| v == self.zoom).unwrap_or(0);
         let capped = pos + 1 >= steps.len();
@@ -934,7 +996,11 @@ impl MainView {
                                         let p = st.iter().position(|&v| v == this.zoom).unwrap_or(0);
                                         match st.get(p + 1) {
                                             Some(&v) => this.set_zoom(v, window, cx),
-                                            None => this.say("この窓の大きさでは、これより大きくできません（窓を広げると大きくできます）", false, cx),
+                                            None => this.say(
+                                                "この窓の大きさでは、これより大きくできません（窓を広げると大きくできます）",
+                                                false,
+                                                cx,
+                                            ),
                                         }
                                     })),
                             ),
@@ -953,7 +1019,11 @@ impl MainView {
         let ready = self.st["update"]["ready"].as_str().map(|v| format!("ver {v}")).unwrap_or_default();
         div().flex().flex_col().flex_none().gap(u(6.)).px(u(16.)).py(u(8.)).children(notes.into_iter().map(|(id, text)| {
             let (mark, tone, body): (&str, u32, String) = match id.as_str() {
-                "update" => ("↑", pal::FOCUS, format!("新しい版 {ready} があります。開き直すと入れ替わります（いまの作業はそのまま覚えています）。")),
+                "update" => (
+                    "↑",
+                    pal::FOCUS,
+                    format!("新しい版 {ready} があります。開き直すと入れ替わります（いまの作業はそのまま覚えています）。"),
+                ),
                 "shortcut" => ("★", pal::FOCUS, "デスクトップとスタートに PonStamp のショートカットを作りますか？".into()),
                 _ => ("!", pal::ACCENT, text),
             };
@@ -967,7 +1037,10 @@ impl MainView {
             match id.as_str() {
                 "update" => {
                     acts = acts
-                        .child(btn_primary_small("noteApply", "開き直して更新する").on_click(cx.listener(|this, _, _, cx| this.update_apply(cx))))
+                        .child(
+                            btn_primary_small("noteApply", "開き直して更新する")
+                                .on_click(cx.listener(|this, _, _, cx| this.update_apply(cx))),
+                        )
                         .child(btn_quiet("noteLater", "あとで").on_click(hide(id.clone())));
                 }
                 "shortcut" => {
@@ -1067,7 +1140,8 @@ impl MainView {
             |me, r, cx| {
                 me.st["shortcut"]["ask"] = json!(false);
                 me.st["shortcut"]["links"] = r["made"].clone();
-                let problems: Vec<String> = r["problems"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+                let problems: Vec<String> =
+                    r["problems"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
                 if problems.is_empty() {
                     me.say("ショートカットを作りました", false, cx);
                 } else {
