@@ -135,7 +135,7 @@ impl MainView {
             .child(div().w_full().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).text_center().child(if wide {
                 "Excel・Word などで Ctrl+V で貼り付け。登録した印は Ctrl+1〜9 でもコピー"
             } else {
-                "Excel・Word などへ Ctrl+V で貼り付け（登録した印は Ctrl+1〜9 でもコピー）"
+                "Excel・Word などへ Ctrl+V で貼り付け\n登録した印は Ctrl+1〜9 でもコピー"
             }))
             .child(
                 div()

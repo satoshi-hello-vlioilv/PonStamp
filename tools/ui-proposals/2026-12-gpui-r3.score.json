@@ -1,0 +1,58 @@
+{
+  "title": "画面と窓を Web（Tauri）から GPUI で作り直す（1.5.0 → 2.0.0）",
+  "rule": "2026-10-17",
+  "evaluator": "3 回目の採点者（案も前 2 回の採点も作っていない別の者）。scratchpad/r3b（1728・1536・1280 の 13 状態）と r3first を自分で撮り Read で開いた: 1536 の start・date・edited・menu・settings・distribution・history・check、1280 の start・date・large・settings・distribution、r3first の start 2 枚。字体は IPA の太字欠けとして減点しない。",
+  "rounds": [],
+  "built": {
+    "name": "作った後（2.0.0・GPUI）",
+    "images": "/tmp/claude-0/s/856547258508/scratchpad/r3b・r3first（直した後）、before・before1280（作る前 1.5.0）",
+    "baseline": {
+      "score": {
+        "order": 8,
+        "chunk": 9,
+        "hierarchy": 8,
+        "visual": 8,
+        "steps": 9,
+        "effortless": 9,
+        "intuitive": 8,
+        "form": 8,
+        "place": 9,
+        "layout": 8,
+        "tone": 8
+      },
+      "minus": [
+        {
+          "kind": "wrap",
+          "where": "before1280/large-light-1280x720.png（文字 110%）: コピー・PNG保存の行から「保存フォルダ」が 2 段目に落ち、下のリンクが「→ / 大きさを確かめる」と 2 行に折れる"
+        }
+      ],
+      "seen": "前（1.5.0・Web）。スライダーは印の右の「大きさと風合い」に 1 枚にまとまり、入力の列は印の文字・日付・見た目だけ。履歴・設定・配布はどの大きさでも折り返して全部読める。1280 の 110% だけ下の行が折れる。"
+    },
+    "result": {
+      "score": {
+        "order": 8,
+        "chunk": 9,
+        "hierarchy": 8,
+        "visual": 8,
+        "steps": 9,
+        "effortless": 8,
+        "intuitive": 8,
+        "form": 8,
+        "place": 9,
+        "layout": 8,
+        "tone": 8
+      },
+      "minus": [
+        {
+          "kind": "wrap",
+          "where": "r3b/large-1280.png（画面の文字 125%）: コピー・PNG保存の行から「保存フォルダ」が 2 段目に落ち、印の下の寸法が「→」で 2 行、「貼った大きさが違うときは → 大きさを確かめる」が 2 行に折れる（説明は 4 行から 3 行に減ったが、折り返しは残る）"
+        },
+        {
+          "kind": "wrap",
+          "where": "r3b/start-1280.png・r3first/start-1280.png: 印の下の説明が「…Ctrl+1〜9 でもコ／ピー）」と 3 字目の途中で折れ、「ピー）」だけが 2 行目に孤立する（1 行のはずが 2 行）"
+        }
+      ],
+      "seen": "直った所: 設定・配布の窓の右端に縦のバーが出て、内容が黙って切れる問題は解消（settings-1536・1280・distribution-1536・1280 で棒が見え、下は送れると分かる。要らないスクロールの減点は外す）。保存フォルダの 4 行説明は 3 行になった。更新履歴・大きさ確認・直す メニュー・変更あり・日付印・登録の無い最初の画面（帯つき）は 1536・1280 とも崩れ無し、機能は前後で揃う。残る悪い所: 1280（125%）で保存フォルダが 2 段目に落ち、リンクも 2 行に折れる。1280 の通常の画面でも説明の末尾が孤立して折れる。1280 で「印の大きさ」の字と mm の箱が接する。窓の下端が行の途中で切れて見えるが、棒があるので減点しない。入力の列の下が大きく空く（前と同じ）。"
+    }
+  }
+}
