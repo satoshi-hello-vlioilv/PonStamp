@@ -364,9 +364,17 @@ impl MainView {
         let (w, h) = (f32::from(vs.width) / z, f32::from(vs.height) / z);
         let wide_rail = w >= 1600.0 && h >= 1000.0;
         let rail = if wide_rail { 300.0 } else { 272.0 };
-        let panel = if w < 1180.0 { 360.0 } else { 400.0 };
+        let panel = if w < 1100.0 {
+            340.0
+        } else if w < 1180.0 {
+            360.0
+        } else {
+            400.0
+        };
         let box_w = w - rail - panel - 40.0;
-        let side = if box_w < 600.0 {
+        let side = if box_w < 400.0 {
+            172.0
+        } else if box_w < 600.0 {
             186.0
         } else if box_w >= 900.0 {
             264.0
@@ -375,7 +383,7 @@ impl MainView {
         };
         let notices = if self.notes().is_empty() { 0.0 } else { 70.0 };
         // 印の下の並び（寸法・地・ボタン・説明・リンク）の高さ。幅が狭いと、ボタンが 2 段に折り返す分だけ高くなる
-        let below = if box_w - side < 330.0 { 385.0 } else { 340.0 };
+        let below = if box_w - side < 330.0 { 360.0 } else { 340.0 };
         let stage = 640.0_f32.min(h - below - notices).min(box_w - side).max(160.0);
         Metrics { w, h, rail, panel, stage, wide_rail }
     }

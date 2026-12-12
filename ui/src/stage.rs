@@ -13,7 +13,9 @@ impl MainView {
     pub(crate) fn stage_area(&mut self, m: &Metrics, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = window;
         let box_w = m.w - m.rail - m.panel - 40.0;
-        let side = if box_w < 600.0 {
+        let side = if box_w < 400.0 {
+            172.0
+        } else if box_w < 600.0 {
             186.0
         } else if box_w >= 900.0 {
             264.0
@@ -38,7 +40,7 @@ impl MainView {
         let wide = box_w >= 760.0;
         // 幅が狭いときは小さいボタンにして、1 段に 2 つ並べる
         let narrow = m.stage < 330.0;
-        let small = |d: gpui::Stateful<gpui::Div>| d.px(u(12.)).py(u(5.)).text_size(u(fs::SM));
+        let small = |d: gpui::Stateful<gpui::Div>| d.px(u(8.)).py(u(5.)).gap(u(2.)).text_size(u(fs::SM));
         let s = self.s.clone();
         let px_side = s.export_px();
         let stage = div()
@@ -78,12 +80,11 @@ impl MainView {
             .gap(u(12.))
             .w(u(m.stage))
             .child(stage)
-            .child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(format!(
-                "{}　{}mm ・ {}dpi → {px_side}×{px_side}px",
-                s.kind.label(),
-                s.size(),
-                s.dpi
-            )))
+            .child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).text_center().child(if narrow {
+                format!("{} {}mm・{}dpi（{px_side}px）", s.kind.label(), s.size(), s.dpi)
+            } else {
+                format!("{}　{}mm ・ {}dpi → {px_side}×{px_side}px", s.kind.label(), s.size(), s.dpi)
+            }))
             .child(
                 div()
                     .flex()
@@ -127,7 +128,7 @@ impl MainView {
                             .on_click(cx.listener(|this, _, _, cx| this.save_stamp(cx))),
                     )
                     .child(
-                        btn("btnFolder", "保存フォルダ")
+                        btn("btnFolder", if narrow { "フォルダ" } else { "保存フォルダ" })
                             .when(narrow, small)
                             .on_click(cx.listener(|this, _, _, cx| this.act(cx, |b| b.open_folder(), |_, (), _| {}))),
                     ),
@@ -135,7 +136,7 @@ impl MainView {
             .child(div().w_full().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).text_center().child(if wide {
                 "Excel・Word などで Ctrl+V で貼り付け。登録した印は Ctrl+1〜9 でもコピー"
             } else {
-                "Excel・Word などへ Ctrl+V で貼り付け\n登録した印は Ctrl+1〜9 でもコピー"
+                "Excel・Word へ Ctrl+V で貼り付け\n登録した印は Ctrl+1〜9 でもコピー"
             }))
             .child(
                 div()
@@ -151,8 +152,12 @@ impl MainView {
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Check, window, cx)))
-                    .child(div().whitespace_nowrap().child("貼った大きさが違うときは"))
-                    .child(div().whitespace_nowrap().child("→ 大きさを確かめる")),
+                    .when(!narrow, |d| d.child(div().whitespace_nowrap().child("貼った大きさが違うときは")))
+                    .child(div().whitespace_nowrap().child(if narrow {
+                        "大きさが違うとき → 確かめる"
+                    } else {
+                        "→ 大きさを確かめる"
+                    })),
             )
     }
 
@@ -182,14 +187,14 @@ impl MainView {
                     .items_center()
                     .justify_between()
                     .text_size(u(fs::SM))
-                    .child(div().whitespace_nowrap().child("印の大きさ"))
+                    .child(div().whitespace_nowrap().child(if narrow { "大きさ(mm)" } else { "印の大きさ" }))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(u(4.))
                             .child(div().w(u(if narrow { 50.0 } else { 64.0 })).child(Input::new(&self.in_size)))
-                            .child(div().font_weight(FontWeight::BOLD).child("mm")),
+                            .when(!narrow, |d| d.child(div().font_weight(FontWeight::BOLD).child("mm"))),
                     ),
             )
             .child(slider(0))
