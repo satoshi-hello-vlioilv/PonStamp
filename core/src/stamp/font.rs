@@ -1,10 +1,9 @@
 //! 字体（この PC に入っている字体を名前で探し、字の輪郭と大きさを返す）。
 //!
-//! 版 1.5 までは WebView の canvas（`ctx.font`・`measureText`）に任せていた所。ここでは字体の名前で探し（fontdb）、
-//! 字の輪郭を取り出して（ttf-parser）、tiny-skia の絵の道筋にする。
-//!   - 字体の並び: 選んだ書体 → 游明朝 → MS 明朝 → 入っている日本語の字体（前の版の `"書体","Yu Mincho","MS Mincho",serif` と同じ考え）。
-//!     字ごとに、並びの中でその字を持つ最初の字体を使う（ブラウザの字ごとの代替と同じ）。
-//!   - 字の墨の範囲 `Ink` は canvas の `actualBoundingBox{Left,Right,Ascent,Descent}` と同じ意味（原点から見た墨の端）。
+//! 字体の名前で探し（fontdb）、字の輪郭を取り出して（ttf-parser）、tiny-skia の絵の道筋にする。
+//!   - 字体の並び: 選んだ書体 → 游明朝 → MS 明朝 → 入っている日本語の字体。
+//!     字ごとに、並びの中でその字を持つ最初の字体を使う。
+//!   - 字の墨の範囲 `Ink` は原点から見た墨の端。
 
 use fontdb::{Database, Family, Query, Stretch, Style, Weight, ID};
 use std::collections::HashMap;
@@ -33,7 +32,7 @@ const FALLBACK_FAMILIES: [&str; 14] = [
     "DejaVu Sans",
 ];
 
-/// 字の墨の範囲（原点から見た端。canvas の actualBoundingBox と同じ意味。上向きが正の ascent）。
+/// 字の墨の範囲（原点から見た端。上向きが正の ascent）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ink {
     pub left: f32,
@@ -204,7 +203,7 @@ impl Chain<'_> {
         self.book.glyph_in(id, ch)
     }
 
-    /// 文字列の墨の範囲（canvas の measureText の actualBoundingBox と同じ。字を送りどおりに並べた墨の外枠。墨が無ければ None）。
+    /// 文字列の墨の範囲（字を送りどおりに並べた墨の外枠。墨が無ければ None）。
     pub fn ink_of(&self, s: &str) -> Option<Ink> {
         let (mut x0, mut x1, mut up, mut down): (f32, f32, f32, f32) = (f32::MAX, f32::MIN, f32::MIN, f32::MIN);
         let mut pen = 0.0_f32;
@@ -226,7 +225,7 @@ impl Chain<'_> {
         any.then_some(Ink { left: -x0, right: x1, ascent: up, descent: down })
     }
 
-    /// 文字列の送りの合計（原点から次の字の始まりまで。canvas の textAlign=center は、この中心に合わせる）。
+    /// 文字列の送りの合計（原点から次の字の始まりまで。中央ぞろえは、この中心に合わせる）。
     pub fn advance_of(&self, s: &str) -> f32 {
         s.chars().map(|ch| self.glyph(ch).map_or(FS * 0.5, |g| g.advance)).sum()
     }

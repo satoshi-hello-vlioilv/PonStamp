@@ -4,12 +4,12 @@
 //! - `app\` の exe（入口）は、版ごとの写し `desktop\<印>\` へ渡して終わる（handoff）。動いている窓が `app\` を掴まないので入れ替えられる
 //! - 使っている間に置き場の新しい版を裏で取り込み、指紋と中身を確かめて `update\stage\` に置いておく（起動を待たせない）
 //! - 入れ替えは起動の最初（apply_staged）。起動の最初には置き場も確かめ、閉じている間に配られた版も 1 回の起動で入る（launch_check）
-//! - 入れ替えた版の画面が出なければ（確かめの合図 page_ready が来ないまま次の起動になったら）、控えの前の版へ戻す（guard_applied）
+//! - 入れ替えた版の画面が出なければ（確かめの合図 confirm が来ないまま次の起動になったら）、控えの前の版へ戻す（guard_applied）
 //!
 //! 配る形（ZIP の中・`app\`）は exe と名乗り `app.json`（{app_id, name, exe, version}）が並ぶフォルダ。画面は exe に入っている。
-//! ここは窓に依らない処理だけ（試験から直に呼ぶ）。窓の係（裏の糸・画面への答え）は src/updater.rs。
+//! ここは窓に依らない処理だけ（試験から直に呼ぶ）。窓の係（裏の糸・画面への答え）は ui/src/exe/updater.rs。
 
-use crate::paths::{now_text, read_json, write_json, Paths};
+use crate::paths::{now_text, read_json, same_place, write_json, Paths};
 use crate::release::{self, newer, parse_version, Release, Scan};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -23,7 +23,7 @@ pub const MANIFEST: &str = "app.json";
 pub const MAX_BYTES: u64 = 1 << 30;
 /// 入れ替えた版の画面が出ないまま起動してよい回数（これを超えたら控えへ戻す）。1 回: 入れ替えた版で開いて画面が出ないまま終われば、
 /// 次に開いたときに前の版へ戻す（利用者が壊れた版を何度も開かなくてよい）。
-pub const MAX_UNCONFIRMED_STARTS: u64 = 1;
+const MAX_UNCONFIRMED_STARTS: u64 = 1;
 /// 使用中（ウイルス対策の検査・終わる途中のプロセス）で断られた名前の付け替えを待つ長さ。
 const BUSY_WAIT: Duration = Duration::from_millis(3000);
 const BUSY_STEP: Duration = Duration::from_millis(150);
@@ -71,7 +71,7 @@ pub fn sha256_file(p: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(p)?;
     let mut h = Sha256::new();
     std::io::copy(&mut f, &mut h)?;
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(format!("{:x}", h.finalize()))
 }
 
 /// ZIP を dest へ展開する。絶対パス・ドライブ名・`..`・リンクの名前があれば断る。合計が MAX_BYTES を超えれば断る。
@@ -143,7 +143,7 @@ pub fn failed_versions(p: &Paths) -> Vec<String> {
         .collect()
 }
 
-pub fn mark_failed(p: &Paths, version: &str) {
+fn mark_failed(p: &Paths, version: &str) {
     let mut vs = failed_versions(p);
     if !vs.iter().any(|v| v == version) {
         vs.push(version.to_string());
@@ -155,6 +155,12 @@ pub fn mark_failed(p: &Paths, version: &str) {
 pub fn staged(p: &Paths) -> Option<Value> {
     let v = read_json(&p.stage_record())?;
     p.stage().join(MANIFEST).is_file().then_some(v)
+}
+
+/// 取り込んだ次の版を捨てる。
+pub fn drop_stage(p: &Paths) {
+    let _ = std::fs::remove_dir_all(p.stage());
+    let _ = std::fs::remove_file(p.stage_record());
 }
 
 /// 置き場の版を裏で取り込む: 手元へ写す → 指紋を照らす → 展開 → 中身を確かめる → update\stage へ（前の取り込みは捨てる）。
@@ -180,8 +186,7 @@ pub fn stage_release(p: &Paths, rel: &Release, app_id: &str, progress: &dyn Fn(&
         extract_zip(&dl, &tmp)?;
         let root = dist_root(&tmp).ok_or(format!("ZIP に {MANIFEST} がありません"))?;
         validate_dist(&root, &rel.exe, app_id, Some(&rel.version))?;
-        let _ = std::fs::remove_dir_all(p.stage());
-        let _ = std::fs::remove_file(p.stage_record());
+        drop_stage(p);
         std::fs::rename(&root, p.stage()).map_err(|e| format!("取り込んだ版を置けません: {e}"))?;
         let rec = json!({"version": rel.version, "exe": rel.exe, "sha256": rel.sha256, "from": rel.zip_path(), "at": now_text()});
         write_json(&p.stage_record(), &rec)?;
@@ -236,8 +241,7 @@ pub fn apply_staged(p: &Paths) -> Result<Option<Applied>, String> {
     let to = rec["version"].as_str().unwrap_or("").to_string();
     let from = dist_version(&p.app()).unwrap_or_default();
     if to.is_empty() || to == from || failed_versions(p).contains(&to) {
-        let _ = std::fs::remove_dir_all(p.stage());
-        let _ = std::fs::remove_file(p.stage_record());
+        drop_stage(p);
         return Ok(None);
     }
     swap_in(p, &p.stage())?;
@@ -284,10 +288,7 @@ pub fn guard_applied(p: &Paths) -> Guard {
     let Some(mut rec) = read_json(&p.applied()) else { return Guard::Go };
     let starts = rec["starts"].as_u64().unwrap_or(0);
     if starts >= MAX_UNCONFIRMED_STARTS {
-        return match revert(p) {
-            Some(a) => Guard::Reverted(a),
-            None => Guard::Go,
-        };
+        return revert(p).map_or(Guard::Go, Guard::Reverted);
     }
     rec["starts"] = json!(starts + 1);
     let _ = write_json(&p.applied(), &rec);
@@ -390,7 +391,7 @@ pub fn remember_want(p: &Paths, scan: &Scan) {
 
 /// 写した exe から「インターネットから来た」印（Zone.Identifier）を外す（開くたびの実行前の警告を出さない）。
 /// Windows の写し方は印も写すので、出どころの分かっている自分で写した物だけ外す。ほかの OS には印が無い。
-pub fn drop_web_mark(path: &Path) {
+fn drop_web_mark(path: &Path) {
     if cfg!(windows) {
         let mut s = path.as_os_str().to_os_string();
         s.push(":Zone.Identifier");
@@ -439,13 +440,6 @@ pub enum Step {
     Localize(PathBuf),
 }
 
-fn same(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => a == b,
-    }
-}
-
 fn inside(me: &Path, dir: &Path) -> bool {
     me.starts_with(dir) || std::fs::canonicalize(me).is_ok_and(|m| std::fs::canonicalize(dir).is_ok_and(|d| m.starts_with(d)))
 }
@@ -455,7 +449,7 @@ pub fn plan(p: &Paths, me: &Path, exe: &str, app_id: &str, dev: bool) -> Step {
     if dev || inside(me, &p.desktop()) {
         return Step::Stay;
     }
-    if same(me, &p.app().join(exe)) || me.parent().is_some_and(|d| same(d, &p.app())) {
+    if same_place(me, &p.app().join(exe)) || me.parent().is_some_and(|d| same_place(d, &p.app())) {
         return Step::Handoff;
     }
     match me.parent() {
@@ -466,7 +460,7 @@ pub fn plan(p: &Paths, me: &Path, exe: &str, app_id: &str, dev: bool) -> Step {
 
 /// この PC のアプリ（app）から動いているか（版ごとの写し・入口そのもの）。更新を取り込むのはこのときだけ。
 pub fn running_installed(p: &Paths, me: &Path, exe: &str) -> bool {
-    p.app().join(exe).is_file() && (inside(me, &p.desktop()) || same(me, &p.app().join(exe)))
+    p.app().join(exe).is_file() && (inside(me, &p.desktop()) || same_place(me, &p.app().join(exe)))
 }
 
 /// 版ごとの写しの置き場（名乗りの版＋exe の大きさ＋更新時刻。版か中身が変われば別の場所）。
@@ -498,7 +492,7 @@ pub fn stale_windows(p: &Paths, me: &Path, my_pid: u32, running: &[(u32, PathBuf
     if !inside(me, &p.desktop()) {
         return vec![];
     }
-    running.iter().filter(|(pid, exe)| *pid != my_pid && inside(exe, &p.desktop()) && !same(exe, me)).map(|(pid, _)| *pid).collect()
+    running.iter().filter(|(pid, exe)| *pid != my_pid && inside(exe, &p.desktop()) && !same_place(exe, me)).map(|(pid, _)| *pid).collect()
 }
 
 /// 古い版ごとの写しを片付ける（動いている版は消せないので、消せた物だけ）。

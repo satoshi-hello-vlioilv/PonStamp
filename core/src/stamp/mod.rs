@@ -16,7 +16,5 @@ pub use settings::{Kind, Settings};
 
 /// 書き出す PNG（透明な地に印。解像度つき）。画面のプレビューと同じ描き方。
 pub fn export_png(s: &Settings) -> Result<Vec<u8>, String> {
-    let pm = render(s, s.export_px(), Opts::default(), None);
-    let png = pm.encode_png().map_err(|e| format!("画像を作れません: {e}"))?;
-    crate::pngx::with_dpi(&png, s.dpi)
+    crate::pngx::encode(&render(s, s.export_px(), Opts::default(), None), s.dpi)
 }

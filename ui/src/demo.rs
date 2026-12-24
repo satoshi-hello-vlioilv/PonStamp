@@ -7,8 +7,6 @@ use std::sync::Mutex;
 
 pub struct Demo {
     state: Mutex<Value>,
-    /// 窓へ渡された物の記録（試験が見る）
-    pub log: Mutex<Vec<String>>,
 }
 
 impl Demo {
@@ -32,7 +30,7 @@ impl Demo {
             "update": {"state": "latest", "current": version, "checkedAt": "2026-10-27 09:30"},
             "notes": [],
         });
-        Demo { state: Mutex::new(state), log: Mutex::new(Vec::new()) }
+        Demo { state: Mutex::new(state) }
     }
 
     /// 初めて開いた PC（登録した印なし・ショートカットを尋ねる）。
@@ -45,14 +43,6 @@ impl Demo {
             s["autostart"] = json!({"on": false, "can": true});
         }
         d
-    }
-
-    fn note(&self, s: String) {
-        self.log.lock().unwrap().push(s);
-    }
-
-    pub fn presets(&self) -> Value {
-        self.state.lock().unwrap()["presets"].clone()
     }
 }
 
@@ -97,20 +87,13 @@ impl Backend for Demo {
         }
         Ok(s.clone())
     }
-    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32) -> Res<String> {
-        self.note(format!("save {name} {dpi}dpi {}bytes", png.len()));
+    fn save_png(&self, _png: Vec<u8>, name: &str, _dpi: u32) -> Res<String> {
         Ok(format!("C:\\Users\\yamada\\Pictures\\電子印\\{name}.png"))
     }
-    fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<bool> {
-        self.note(format!("copy {dpi}dpi {}bytes", png.len()));
+    fn copy_png(&self, _png: Vec<u8>, _dpi: u32) -> Res<bool> {
         Ok(true)
     }
     fn open_folder(&self) -> Res<()> {
-        self.note("open_folder".into());
-        Ok(())
-    }
-    fn reveal(&self, path: &str) -> Res<()> {
-        self.note(format!("reveal {path}"));
         Ok(())
     }
     fn set_autostart(&self, on: bool) -> Res<Value> {
@@ -118,14 +101,10 @@ impl Backend for Demo {
         s["autostart"]["on"] = json!(on);
         Ok(s["autostart"].clone())
     }
-    fn update_status(&self) -> Value {
-        self.state.lock().unwrap()["update"].clone()
-    }
     fn update_check(&self) -> Res<()> {
         Ok(())
     }
     fn update_apply(&self) -> Res<()> {
-        self.note("update_apply".into());
         Ok(())
     }
     fn probe_source(&self, value: &str) -> Res<Value> {
@@ -134,28 +113,21 @@ impl Backend for Demo {
     fn shortcut_make(&self) -> Res<Value> {
         Ok(json!({"made": ["デスクトップ", "スタート"], "problems": []}))
     }
-    fn shortcut_decline(&self) -> Res<Value> {
-        Ok(json!({}))
+    fn shortcut_decline(&self) -> Res<()> {
+        Ok(())
     }
     fn release_view(&self) -> Res<Value> {
         let v = self.state.lock().unwrap()["info"]["version"].as_str().unwrap_or("1.0.0").to_string();
         Ok(release(&v))
     }
-    fn release_place(&self, name: &str, zip: Vec<u8>) -> Res<Value> {
-        self.note(format!("place {name} {}bytes", zip.len()));
+    fn release_place(&self, _name: &str, _zip: Vec<u8>) -> Res<Value> {
         Ok(json!({"version": "9.9.9"}))
     }
     fn release_distribute(&self, version: &str) -> Res<Value> {
-        self.note(format!("distribute {version}"));
         Ok(json!({"version": version, "notes": []}))
     }
     fn release_remove(&self, version: &str) -> Res<Value> {
-        self.note(format!("remove {version}"));
         Ok(json!({"version": version}))
     }
-    fn notify(&self, text: &str) {
-        self.note(format!("notify {text}"));
-    }
-    fn hide(&self) {}
-    fn quit(&self) {}
+    fn notify(&self, _text: &str) {}
 }

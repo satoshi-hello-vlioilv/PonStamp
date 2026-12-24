@@ -1,4 +1,4 @@
-//! 色と文字の決まり（版 1.5 までの style.css の変数と同じ値。同じ物は同じ色）。
+//! 色と文字の決まり（同じ物は同じ色）。
 //!
 //! 画面のどこでも `rgb(pal::ACCENT)` のように名前で使う（色の値を画面のコードに直書きしない）。
 //! 字の大きさは `fs::MD`（14px）が本文。11px 未満は使わない（CLAUDE.md の減点）。
@@ -6,7 +6,7 @@
 use gpui::{px, App, Hsla, Pixels, SharedString};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// 色（0xRRGGBB）。明るい画面の値。
+/// 色（0xRRGGBB。透けた色だけ 0xRRGGBBAA で `rgba` に渡す）。明るい画面の値。
 pub mod pal {
     // 地と面
     pub const BG: u32 = 0xf5f6f8;
@@ -19,8 +19,21 @@ pub mod pal {
     pub const MUTED: u32 = 0x667085;
     // 主の色（印の朱）と、押せる所・つまみ・入力の枠（青）
     pub const ACCENT: u32 = 0xc8323a;
+    pub const ACCENT_HOVER: u32 = 0xb02a32;
     pub const FOCUS: u32 = 0x2f6feb;
-    // 印の地（透明を示す市松）
+    // うまくいっている印（緑）
+    pub const GOOD: u32 = 0x1a7f4b;
+    // 塗った地の上の字・つまみの玉
+    pub const ON_FILL: u32 = 0xffffff;
+    // 右下の知らせ（地・失敗の地・ボタンの線）
+    pub const TOAST: u32 = 0x1d2330;
+    pub const TOAST_ERR: u32 = 0x8a1c22;
+    pub const TOAST_LINE: u32 = 0xaab1bf;
+    // 透けた色（重ねて出す窓の後ろの幕・切り替えの札に指を乗せた地）
+    pub const VEIL: u32 = 0x1d233066;
+    pub const SEG_HOVER: u32 = 0xffffff88;
+    // 印の地（白紙と、透明を示す市松）
+    pub const PAPER: u32 = 0xffffff;
     pub const CK1: u32 = 0xe9ecf0;
     pub const CK2: u32 = 0xffffff;
 }
@@ -34,14 +47,14 @@ pub mod fs {
 }
 
 /// 角の丸み。
-pub const RADIUS: f32 = 9.0;
+const RADIUS: f32 = 9.0;
 
 /// 画面の字体（Windows は Yu Gothic UI。ほかの OS は入っている日本語の字体）。
 pub fn ui_font() -> SharedString {
     if cfg!(windows) {
         "Yu Gothic UI".into()
     } else {
-        std::env::var("PS_UI_FONT").unwrap_or_else(|_| "IPAPGothic".into()).into()
+        std::env::var("PS_UI_FONT").map_or("IPAPGothic".into(), Into::into)
     }
 }
 
@@ -86,12 +99,12 @@ pub fn apply(cx: &mut App) {
 /// 画面の文字の大きさ（%。窓の右上の − 100% ＋）。画面全体の大きさがこの倍率で変わる（`u` を通す物はすべて）。
 static ZOOM: AtomicU32 = AtomicU32::new(100);
 
-/// 画面の倍率を決める（% 。90〜140）。
+/// 画面の倍率を決める（%）。
 pub fn set_zoom(percent: u32) {
     ZOOM.store(percent.clamp(50, 300), Ordering::Relaxed);
 }
 
-pub fn zoom() -> u32 {
+fn zoom() -> u32 {
     ZOOM.load(Ordering::Relaxed)
 }
 

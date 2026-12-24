@@ -19,7 +19,7 @@ fn rgb(c: u32) -> [u8; 3] {
 }
 
 /// premultiplied の RGBA の絵を、地に重ねた不透明な BGRA の絵にする（stamp は中央に stamp_px、全体は side 画素の正方形）。
-pub fn compose(stamp: &Pixmap, side: u32, ground: Ground) -> Vec<u8> {
+fn compose(stamp: &Pixmap, side: u32, ground: Ground) -> Vec<u8> {
     let mut out = vec![0_u8; (side * side * 4) as usize];
     let off = (side.saturating_sub(stamp.width())) / 2;
     let sw = stamp.width();
@@ -46,7 +46,7 @@ pub fn compose(stamp: &Pixmap, side: u32, ground: Ground) -> Vec<u8> {
 }
 
 /// BGRA の並びを GPUI の絵にする。
-pub fn to_image(bgra: Vec<u8>, w: u32, h: u32) -> Option<Arc<RenderImage>> {
+fn to_image(bgra: Vec<u8>, w: u32, h: u32) -> Option<Arc<RenderImage>> {
     let img = image::RgbaImage::from_raw(w, h, bgra)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(img)])))
 }

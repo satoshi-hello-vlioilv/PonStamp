@@ -1,6 +1,6 @@
 //! 撮る場面（撮影の道具・試験・自己診断が、画面をその状態にする）。
 
-use crate::shell::{Dialog, MainView};
+use crate::shell::Dialog;
 use gpui::{App, Window};
 use ps_core::stamp::Kind;
 
@@ -21,20 +21,9 @@ pub const NAMES: &[&str] = &[
     "dark-paper",
 ];
 
-/// 画面の根の中の `MainView`（場面を動かすための入口）。
-pub fn main_view_of(cx: &App) -> gpui::Entity<MainView> {
-    cx.global::<crate::MainHandle>().0.clone()
-}
-
-/// 画面の根の中の `MainView`（まだ画面が無ければ None）。
-pub fn try_main_view(cx: &App) -> Option<gpui::Entity<MainView>> {
-    cx.try_global::<crate::MainHandle>().map(|h| h.0.clone())
-}
-
 /// 場面にする（前の場面の状態は持ち越さない。場面ごとに新しい窓で撮る）。
 pub fn run(name: &str, window: &mut Window, cx: &mut App) {
-    let v = main_view_of(cx);
-    v.update(cx, |me, cx| {
+    crate::on_main(cx, |me, cx| {
         match name {
             "date" => {
                 me.s.kind = Kind::Date;

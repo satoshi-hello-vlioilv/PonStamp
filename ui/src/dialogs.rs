@@ -1,5 +1,6 @@
 //! 重ねて出す窓（更新履歴・貼り付けの大きさの確かめ・登録名）と、それを載せる幕。設定の窓の中身は settings.rs。
 
+use crate::settings::ver_text;
 use crate::shell::{Dialog, MainView};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn, btn_primary, btn_primary_small, btn_small, close_x, dialog_frame, hint, label};
@@ -7,8 +8,7 @@ use gpui::prelude::*;
 use gpui::{div, img, rgb, rgba, AnyElement, Context, FontWeight, IntoElement, ObjectFit, Window};
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
-use ps_core::pngx;
-use ps_core::ruler::RULER_MM;
+use ps_core::ruler::{self, RULER_MM};
 
 impl MainView {
     /// 暗い幕と、その真ん中の窓（Esc か × で閉じる）。
@@ -19,7 +19,7 @@ impl MainView {
             Dialog::History => ("更新履歴".into(), 640.0, self.history_body()),
             Dialog::Check => ("貼り付けの大きさを確かめる".into(), 640.0, self.check_body(cx)),
             Dialog::Name => (if self.renaming.is_some() { "名前を変える" } else { "登録名" }.into(), 420.0, self.name_body(cx)),
-            Dialog::Settings => ("設定".into(), 780.0, self.settings_body(window, cx)),
+            Dialog::Settings => ("設定".into(), 780.0, self.settings_body(cx)),
         };
         let close = close_x("dlgClose").on_click(cx.listener(|this, _, window, cx| this.close_top(window, cx)));
         Some(
@@ -32,7 +32,7 @@ impl MainView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x1d233066))
+                .bg(rgba(pal::VEIL))
                 .occlude()
                 .child(div().id("dlg").w(u(width.min(m.w - 40.0))).max_h(u(m.h - 60.0)).flex().flex_col().occlude().child(dialog_frame(
                     title,
@@ -60,7 +60,7 @@ impl MainView {
                             .flex()
                             .items_center()
                             .gap(u(8.))
-                            .child(div().text_size(u(fs::LG)).font_weight(FontWeight::BOLD).child(format!("ver {v}")))
+                            .child(div().text_size(u(fs::LG)).font_weight(FontWeight::BOLD).child(ver_text(v)))
                             .child(hint(e["date"].as_str().unwrap_or("").to_string()))
                             .when(v == now, |d| {
                                 d.child(
@@ -129,41 +129,15 @@ impl MainView {
             .into_any_element()
     }
 
-    /// ものさしの PNG（いまの解像度）。
-    fn ruler_png(&self) -> Result<Vec<u8>, String> {
-        let png = ps_core::ruler::draw_ruler(self.s.dpi).encode_png().map_err(|e| e.to_string())?;
-        pngx::with_dpi(&png, self.s.dpi)
-    }
-
     fn copy_ruler(&mut self, cx: &mut Context<Self>) {
         let dpi = self.s.dpi;
-        let png = match self.ruler_png() {
-            Ok(p) => p,
-            Err(e) => return self.say(format!("コピーできませんでした：{e}"), true, cx),
-        };
-        cx.spawn(async move |this, cx| {
-            let r = this.update(cx, |_, cx| Self::put_clipboard(png, dpi, cx)).map_err(|e| e.to_string());
-            let r = match r {
-                Ok(t) => t.await,
-                Err(e) => Err(e),
-            };
-            this.update(cx, |me, cx| match r {
-                Ok(()) => me.say(format!("ものさしをコピーしました。貼った図の幅が {RULER_MM:.0} mm か見てください"), false, cx),
-                Err(e) => me.say(format!("コピーできませんでした：{e}"), true, cx),
-            })
-            .ok();
-        })
-        .detach();
+        let done = format!("ものさしをコピーしました。貼った図の幅が {RULER_MM:.0} mm か見てください");
+        self.copy_out(move || ruler::export_png(dpi), dpi, done, false, cx);
     }
 
     fn save_ruler(&mut self, cx: &mut Context<Self>) {
         let dpi = self.s.dpi;
-        let png = match self.ruler_png() {
-            Ok(p) => p,
-            Err(e) => return self.say(format!("保存できませんでした：{e}"), true, cx),
-        };
-        let name = format!("ものさし_{RULER_MM:.0}mm_{dpi}dpi");
-        self.act(cx, move |b| b.save_png(png, &name, dpi), |me, path, cx| me.say(format!("保存しました：{path}"), false, cx));
+        self.save_out(move || ruler::export_png(dpi), dpi, format!("ものさし_{RULER_MM:.0}mm_{dpi}dpi"), cx);
     }
 
     fn name_body(&mut self, cx: &mut Context<Self>) -> AnyElement {

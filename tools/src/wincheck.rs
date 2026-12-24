@@ -3,14 +3,14 @@
 //! ```text
 //! cargo tools wincheck
 //! ```
-//! 窓（ui/）は GPUI なので、Linux から Windows 向けにそのまま組める（Tauri のときは作る前の準備が Windows の道具を要り、できなかった）。
+//! 窓（ui/）は GPUI なので、Linux から Windows 向けにそのまま組める。
 //! `cargo clippy -p ponstamp-ui --target x86_64-pc-windows-msvc --all-targets -- -D warnings` を流す。先に `rustup target add x86_64-pc-windows-msvc` が要る。
 
 use std::path::Path;
 use std::process::Command;
 
 /// Windows 向けの clippy の引数。
-pub const ARGS: [&str; 9] = ["clippy", "-p", "ponstamp-ui", "--target", "x86_64-pc-windows-msvc", "--all-targets", "--", "-D", "warnings"];
+const ARGS: [&str; 9] = ["clippy", "-p", "ponstamp-ui", "--target", "x86_64-pc-windows-msvc", "--all-targets", "--", "-D", "warnings"];
 
 /// 流す。→ clippy の終了コード
 pub fn run(repo: &Path) -> Result<i32, String> {

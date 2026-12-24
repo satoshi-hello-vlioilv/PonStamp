@@ -1,7 +1,7 @@
 //! アプリの名前と版（`app/brand.json`・`app/version.json` の 1 か所の定義を、作るときに取り込む）。
 //!
 //! 名前（`name`・`subtitle`・`exe`）は窓の題名・トレイ・ショートカット・記録に使う。`app_id` は変えない目印
-//! （更新の置き場で「このアプリの版」を見分ける・Tauri の identifier）。画面と道具（tools/）も同じファイルを読む。
+//! （更新の置き場で「このアプリの版」を見分ける・窓のアプリの印）。画面と道具（tools/）も同じファイルを読む。
 
 use serde::Deserialize;
 use std::sync::OnceLock;

@@ -1,15 +1,17 @@
-//! 設定の窓（版 1.5 までの app/js/settings.js）: 保存とコピー・起動・更新・配布（配る人向け）・このアプリについて。
+//! 設定の窓: 保存とコピー・起動・更新・配布（配る人向け）・このアプリについて。
 //! 窓（exe）とは `Backend` だけで話す。
 
-use crate::api::run;
+use crate::api::strings;
 use crate::shell::{Dialog, MainView};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn_primary_small, btn_small, hint, tip};
 use gpui::prelude::*;
 use gpui::{div, rgb, AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window};
 use gpui_component::input::{Input, InputEvent};
+use ps_core::release::newer;
 use ps_core::stamp::settings::DPIS;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
+use std::path::PathBuf;
 
 /// 版の見せ方（どこでも同じ言葉: ver 1.3.0）。版が無ければ —。
 pub fn ver_text(v: &str) -> String {
@@ -18,19 +20,6 @@ pub fn ver_text(v: &str) -> String {
     } else {
         format!("ver {v}")
     }
-}
-
-/// 版を数で比べる（1.10.0 は 1.9.0 より新しい）。a が古ければ負。
-pub fn compare_versions(a: &str, b: &str) -> i64 {
-    let n = |s: &str| -> Vec<i64> { s.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
-    let (x, y) = (n(a), n(b));
-    for i in 0..3 {
-        let (p, q) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
-        if p != q {
-            return p - q;
-        }
-    }
-    0
 }
 
 /// バイト数を読みやすく（1.2 MB）。
@@ -63,13 +52,18 @@ fn update_line(u: &Value) -> (u32, &'static str, String) {
     match st {
         "ready" => (pal::FOCUS, "↑", format!("{} を取り込みました。開き直すと新しい版になります", ver("ready"))),
         "latest" => {
-            (0x1a7f4b, "✓", u["detail"].as_str().map(str::to_string).unwrap_or_else(|| format!("いまの版 {} が最新です", ver("current"))))
+            (pal::GOOD, "✓", u["detail"].as_str().map(str::to_string).unwrap_or_else(|| format!("いまの版 {} が最新です", ver("current"))))
         }
         "checking" | "idle" => (pal::MUTED, "…", "置き場を確かめています…".into()),
         "staging" => (pal::MUTED, "…", format!("新しい版 {} を取り込んでいます…", u["detail"].as_str().unwrap_or(""))),
         "error" => (pal::ACCENT, "!", u["problem"].as_str().unwrap_or("確かめられませんでした").to_string()),
         _ => (pal::MUTED, "–", u["detail"].as_str().unwrap_or("更新は確かめていません").to_string()),
     }
+}
+
+/// 選ぶ窓（ファイルかフォルダを 1 つ）の決まり。
+fn pick_one(directories: bool, prompt: &'static str) -> PathPromptOptions {
+    PathPromptOptions { files: !directories, directories, multiple: false, prompt: Some(prompt.into()) }
 }
 
 fn sec(title: &str, rows: Vec<AnyElement>) -> AnyElement {
@@ -96,6 +90,11 @@ fn line(children: Vec<AnyElement>) -> AnyElement {
     div().flex().flex_wrap().items_center().gap(u(8.)).children(children).into_any_element()
 }
 
+/// 選ぶ窓の答えから、選んだ物（やめた・開けなかったなら None）。
+fn first_path<E1, E2>(answer: Result<Result<Option<Vec<PathBuf>>, E1>, E2>) -> Option<PathBuf> {
+    answer.ok()?.ok()??.into_iter().next()
+}
+
 impl MainView {
     /// 設定の窓を開くとき、入力欄に窓の答えを入れる。
     pub(crate) fn sync_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -118,13 +117,27 @@ impl MainView {
         if v == self.st["outputDir"].as_str().unwrap_or("") {
             return;
         }
-        let patch = Map::from_iter([("outputDir".to_string(), json!(v))]);
+        self.put_settings([("outputDir", v)], "保存先を変えました", |_, _| {}, cx);
+    }
+
+    /// 設定を書き、窓が覚えた値を画面の控えに写して知らせる。
+    fn put_settings<const N: usize>(
+        &mut self,
+        values: [(&'static str, String); N],
+        said: &'static str,
+        then: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let keys = values.each_ref().map(|(k, _)| *k);
         self.act(
             cx,
-            move |b| b.set_settings(patch),
-            |me, r, cx| {
-                me.st["outputDir"] = r["outputDir"].clone();
-                me.say("保存先を変えました", false, cx);
+            move |b| b.set_settings(values.into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect()),
+            move |me, r, cx| {
+                for k in keys {
+                    me.st[k] = r[k].clone();
+                }
+                me.say(said, false, cx);
+                then(me, cx);
             },
         );
     }
@@ -144,26 +157,21 @@ impl MainView {
         .detach();
     }
 
-    /// フォルダを選ぶ窓（選んだら done に渡す）。
-    fn pick_folder(&mut self, done: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("保存先のフォルダを選ぶ".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                if let Some(p) = paths.first() {
-                    let p = p.display().to_string();
-                    this.update(cx, |me, cx| done(me, p, cx)).ok();
-                }
-            }
+    /// 「参照…」: 選んだフォルダを保存先の欄に入れ、打ち込んだときと同じ道で保存する。
+    fn pick_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(pick_one(true, "保存先のフォルダを選ぶ"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(dir) = first_path(rx.await) else { return };
+            this.update_in(cx, |me, window, cx| {
+                me.in_out.update(cx, |st, cx| st.set_value(dir.display().to_string(), window, cx));
+                me.commit_out(cx);
+            })
+            .ok();
         })
         .detach();
     }
 
-    pub(crate) fn settings_body(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn settings_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_col()
@@ -180,24 +188,8 @@ impl MainView {
     // ---------- 保存とコピー
     fn set_output(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let dpi = self.s.dpi;
-        let pick = btn_small("btnPick", "参照…").on_click(cx.listener(|this, _, _, cx| {
-            this.pick_folder(
-                |me, dir, cx| {
-                    me.in_out.update(cx, |_, _| {});
-                    let patch = Map::from_iter([("outputDir".to_string(), json!(dir))]);
-                    me.act(
-                        cx,
-                        move |b| b.set_settings(patch),
-                        |me, r, cx| {
-                            me.st["outputDir"] = r["outputDir"].clone();
-                            me.say("保存先を変えました", false, cx);
-                        },
-                    );
-                },
-                cx,
-            )
-        }));
-        let open = btn_small("btnOpen", "開く").on_click(cx.listener(|this, _, _, cx| this.act(cx, |b| b.open_folder(), |_, (), _| {})));
+        let pick = btn_small("btnPick", "参照…").on_click(cx.listener(|this, _, window, cx| this.pick_out(window, cx)));
+        let open = btn_small("btnOpen", "開く").on_click(cx.listener(|this, _, _, cx| this.open_folder(cx)));
         let dpis = div().flex().gap(u(4.)).children(DPIS.iter().map(|(v, note)| {
             let v = *v;
             let on = dpi == v;
@@ -262,7 +254,7 @@ impl MainView {
                     )
                 }))
             })
-            .child(div().size(u(18.)).rounded_full().bg(rgb(0xffffff)));
+            .child(div().size(u(18.)).rounded_full().bg(rgb(pal::ON_FILL)));
         sec(
             "起動",
             vec![
@@ -286,7 +278,7 @@ impl MainView {
                     vec![line(vec![
                         div()
                             .text_size(u(fs::SM))
-                            .text_color(rgb(if links > 0 { 0x1a7f4b } else { pal::MUTED }))
+                            .text_color(rgb(if links > 0 { pal::GOOD } else { pal::MUTED }))
                             .child(if links > 0 {
                                 format!("✓ {links} か所にあります")
                             } else {
@@ -358,7 +350,7 @@ impl MainView {
                         div()
                             .text_size(u(fs::XS))
                             .text_color(rgb(match &probe {
-                                Some((true, _)) => 0x1a7f4b,
+                                Some((true, _)) => pal::GOOD,
                                 Some((false, _)) => pal::ACCENT,
                                 None => pal::MUTED,
                             }))
@@ -390,15 +382,7 @@ impl MainView {
 
     fn save_source(&mut self, cx: &mut Context<Self>) {
         let v = self.in_source.read(cx).value().to_string();
-        let patch = Map::from_iter([("updateSource".to_string(), json!(v))]);
-        self.act(
-            cx,
-            move |b| b.set_settings(patch),
-            |me, r, cx| {
-                me.st["updateSource"] = r["updateSource"].clone();
-                me.say("更新の置き場を変えました。いま確かめています", false, cx);
-            },
-        );
+        self.put_settings([("updateSource", v)], "更新の置き場を変えました。いま確かめています", |_, _| {}, cx);
     }
 
     // ---------- 配布（配る人向け）
@@ -454,6 +438,7 @@ impl MainView {
                 .child(hint("先に「更新」の「更新の置き場」を決めてください。"))
                 .into_any_element();
         }
+        let problems = strings(&r["problems"]);
         let dist = r["distributed"]["version"].as_str().unwrap_or("").to_string();
         let busy = self.release_busy;
         let versions_name = r["names"]["versions"].as_str().unwrap_or("versions").to_string();
@@ -503,25 +488,19 @@ impl MainView {
                         .child(hint("このアドレスを渡し、ダブルクリックしてもらうだけで、その PC に入ります。")),
                 )
             })
-            .when(r["problems"].as_array().is_some_and(|a| !a.is_empty()), |d| {
-                let list: Vec<String> = r["problems"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-                d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::ACCENT)).child(format!("読めない物: {}", list.join("・"))))
+            .when(!problems.is_empty(), |d| {
+                d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::ACCENT)).child(format!("読めない物: {}", problems.join("・"))))
             })
             .into_any_element()
     }
 
     fn save_names(&mut self, cx: &mut Context<Self>) {
         let (a, v) = (self.in_relf.read(cx).value().to_string(), self.in_verf.read(cx).value().to_string());
-        let patch = Map::from_iter([("releaseFolder".to_string(), json!(a)), ("versionsFolder".to_string(), json!(v))]);
-        self.act(
+        self.put_settings(
+            [("releaseFolder", a), ("versionsFolder", v)],
+            "フォルダの名前を変えました。次に置く・配るときから、この名前で作ります",
+            Self::load_release,
             cx,
-            move |b| b.set_settings(patch),
-            |me, r, cx| {
-                me.st["releaseFolder"] = r["releaseFolder"].clone();
-                me.st["versionsFolder"] = r["versionsFolder"].clone();
-                me.say("フォルダの名前を変えました。次に置く・配るときから、この名前で作ります", false, cx);
-                me.load_release(cx);
-            },
         );
     }
 
@@ -529,32 +508,25 @@ impl MainView {
         if self.release_busy {
             return;
         }
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("版の ZIP を選ぶ".into()),
-        });
+        let rx = cx.prompt_for_paths(pick_one(false, "版の ZIP を選ぶ"));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            this.update(cx, |me, cx| {
-                me.release_busy = true;
-                cx.notify();
-            })
-            .ok();
-            let t = this.update(cx, |_, cx| {
-                run(cx, move |b| {
-                    let zip = std::fs::read(&path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
-                    b.release_place(&name, zip)
-                })
-            });
-            let r = match t {
-                Ok(t) => t.await,
-                Err(_) => return,
-            };
-            this.update(cx, |me, cx| {
+            let Some(path) = first_path(rx.await) else { return };
+            this.update(cx, |me, cx| me.place_file(path, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn place_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.release_busy = true;
+        cx.notify();
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.ask(
+            cx,
+            move |b| {
+                let zip = std::fs::read(&path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+                b.release_place(&name, zip)
+            },
+            |me, r, cx| {
                 me.release_busy = false;
                 match r {
                     Ok(x) => {
@@ -563,11 +535,8 @@ impl MainView {
                     }
                     Err(e) => me.say(e, true, cx),
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// 置き場のフォルダの形を、いまのアドレスと名前で図にする（どこに何が作られ、版がどう並ぶか）。
@@ -586,7 +555,13 @@ impl MainView {
                 .child(div().font_family(mono_font()).child(name))
                 .when(on, |d| {
                     d.child(
-                        div().px(u(6.)).rounded_full().bg(rgb(pal::ACCENT)).text_color(rgb(0xffffff)).text_size(u(fs::XS)).child("配布中"),
+                        div()
+                            .px(u(6.))
+                            .rounded_full()
+                            .bg(rgb(pal::ACCENT))
+                            .text_color(rgb(pal::ON_FILL))
+                            .text_size(u(fs::XS))
+                            .child("配布中"),
                     )
                 })
                 .child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(what))
@@ -665,7 +640,7 @@ impl MainView {
             let acts = if is_dist {
                 None
             } else {
-                let back = !dist.is_empty() && compare_versions(&ver, dist) < 0;
+                let back = !dist.is_empty() && newer(dist, &ver);
                 let (v1, v2) = (ver.clone(), ver.clone());
                 let armed = me.armed_remove.as_deref() == Some(ver.as_str());
                 Some(
@@ -681,12 +656,7 @@ impl MainView {
                                         cx,
                                         move |b| b.release_distribute(&v),
                                         |me, x, cx| {
-                                            let notes: Vec<String> = x["notes"]
-                                                .as_array()
-                                                .into_iter()
-                                                .flatten()
-                                                .filter_map(|n| n.as_str().map(str::to_string))
-                                                .collect();
+                                            let notes = strings(&x["notes"]);
                                             me.say(
                                                 if notes.is_empty() {
                                                     format!("版 {} を配りました", x["version"].as_str().unwrap_or(""))
@@ -701,41 +671,39 @@ impl MainView {
                                     );
                                 })),
                         )
-                        .child(
-                            btn_small(format!("rm-{ver}"), if armed { "もう一度押すと消す" } else { "消す" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.armed_remove.as_deref() != Some(v2.as_str()) {
-                                        this.armed_remove = Some(v2.clone());
-                                        let who = v2.clone();
-                                        cx.spawn(async move |this, cx| {
-                                            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
-                                            this.update(cx, |me, cx| {
-                                                if me.armed_remove.as_deref() == Some(who.as_str()) {
-                                                    me.armed_remove = None;
-                                                    cx.notify();
-                                                }
-                                            })
-                                            .ok();
+                        .child(btn_small(format!("rm-{ver}"), if armed { "もう一度押すと消す" } else { "消す" }).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.armed_remove.as_deref() != Some(v2.as_str()) {
+                                    this.armed_remove = Some(v2.clone());
+                                    let who = v2.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+                                        this.update(cx, |me, cx| {
+                                            if me.armed_remove.as_deref() == Some(who.as_str()) {
+                                                me.armed_remove = None;
+                                                cx.notify();
+                                            }
                                         })
-                                        .detach();
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.armed_remove = None;
-                                    let v = v2.clone();
-                                    this.act(
-                                        cx,
-                                        move |b| b.release_remove(&v),
-                                        |me, x, cx| {
-                                            me.say(format!("版 {} を消しました", x["version"].as_str().unwrap_or("")), false, cx);
-                                            me.load_release(cx);
-                                        },
-                                    );
-                                }))
-                                .into_any_element(),
-                        ),
+                                        .ok();
+                                    })
+                                    .detach();
+                                    cx.notify();
+                                    return;
+                                }
+                                this.armed_remove = None;
+                                let v = v2.clone();
+                                this.act(
+                                    cx,
+                                    move |b| b.release_remove(&v),
+                                    |me, x, cx| {
+                                        me.say(format!("版 {} を消しました", x["version"].as_str().unwrap_or("")), false, cx);
+                                        me.load_release(cx);
+                                    },
+                                );
+                            },
+                        )))
+                        .into_any_element(),
                 )
-                .map(|d| d.into_any_element())
             };
             item(depth, format!("{ver}{sep}"), what.join("・"), false, is_dist, acts)
         };

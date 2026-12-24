@@ -6,8 +6,8 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// root の中のファイル（下のフォルダも）を、root からの道の名前順に。
-fn files(root: &Path) -> Result<Vec<PathBuf>, String> {
+/// root の中のファイル（下のフォルダも）: (root からの道「/」区切り, 場所)。道の名前順。
+pub fn files_under(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let mut out = vec![];
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -16,25 +16,21 @@ fn files(root: &Path) -> Result<Vec<PathBuf>, String> {
             if p.is_dir() {
                 stack.push(p);
             } else if p.is_file() {
-                out.push(p);
+                let rel = p.strip_prefix(root).unwrap_or(&p).components();
+                out.push((rel.map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"), p));
             }
         }
     }
-    out.sort_by_key(|p| rel_name(root, p));
+    out.sort();
     Ok(out)
-}
-
-fn rel_name(root: &Path, p: &Path) -> String {
-    let rel = p.strip_prefix(root).unwrap_or(p);
-    rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
 }
 
 /// root の中身を `<top>/…` として out に ZIP にする（縮める・いちばん小さく）。→ 入れたファイルの数
 pub fn zip_dir(root: &Path, top: &str, out: &Path) -> Result<usize, String> {
-    let list = files(root)?;
+    let list = files_under(root)?;
     let f = std::fs::File::create(out).map_err(|e| format!("{} を作れません: {e}", out.display()))?;
     let mut z = zip::ZipWriter::new(f);
-    for p in &list {
+    for (rel, p) in &list {
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut opt =
             zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(9));
@@ -45,7 +41,7 @@ pub fn zip_dir(root: &Path, top: &str, out: &Path) -> Result<usize, String> {
                 opt = opt.unix_permissions(m.permissions().mode() & 0o777);
             }
         }
-        z.start_file(format!("{top}/{}", rel_name(root, p)), opt).map_err(|e| format!("ZIP に入れられません: {e}"))?;
+        z.start_file(format!("{top}/{rel}"), opt).map_err(|e| format!("ZIP に入れられません: {e}"))?;
         let body = std::fs::read(p).map_err(|e| format!("{} を読めません: {e}", p.display()))?;
         z.write_all(&body).map_err(|e| format!("ZIP に書けません: {e}"))?;
     }

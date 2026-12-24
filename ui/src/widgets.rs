@@ -4,7 +4,10 @@
 
 use crate::theme::{fs, pal, u};
 use gpui::prelude::*;
-use gpui::{anchored, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, SharedString, Stateful, Window};
+use gpui::{
+    anchored, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, MouseButton, MouseDownEvent, SharedString,
+    Stateful, Window,
+};
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
@@ -38,9 +41,14 @@ pub fn btn(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     btn_base(id, label).hover(|s| s.border_color(rgb(pal::MUTED)))
 }
 
+/// ボタンを小さい寸法にする。
+fn small(b: Stateful<Div>) -> Stateful<Div> {
+    b.px(u(12.)).py(u(5.)).text_size(u(fs::SM))
+}
+
 /// 小さいボタン。
 pub fn btn_small(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
-    btn(id, label).px(u(12.)).py(u(5.)).text_size(u(fs::SM))
+    small(btn(id, label))
 }
 
 /// 主のボタン（朱地・白字。その場でいちばん押す物に 1 つだけ）。
@@ -48,26 +56,20 @@ pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Statefu
     btn_base(id, label)
         .bg(rgb(pal::ACCENT))
         .border_color(rgb(pal::ACCENT))
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(pal::ON_FILL))
         .font_weight(FontWeight::BOLD)
-        .hover(|s| s.bg(rgb(0xb02a32)))
+        .hover(|s| s.bg(rgb(pal::ACCENT_HOVER)))
 }
 
 /// 主の小さいボタン。
 pub fn btn_primary_small(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
-    btn_primary(id, label).px(u(12.)).py(u(5.)).text_size(u(fs::SM))
+    small(btn_primary(id, label))
 }
 
 /// 目立たない小さいボタン（枠なし）。
 pub fn btn_quiet(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     // hover は 1 つの部品に 1 回しか付けられない（2 回目は GPUI が panic する）ので、btn_small を土台にせず btn_base から作る
-    btn_base(id, label)
-        .px(u(12.))
-        .py(u(5.))
-        .text_size(u(fs::SM))
-        .border_color(gpui::transparent_black())
-        .text_color(rgb(pal::MUTED))
-        .hover(|s| s.bg(rgb(pal::CHIP)))
+    small(btn_base(id, label)).border_color(gpui::transparent_black()).text_color(rgb(pal::MUTED)).hover(|s| s.bg(rgb(pal::CHIP)))
 }
 
 /// 切り替えの札（押せる・押している）。押した形は白地・太字・薄い影。
@@ -89,7 +91,7 @@ pub fn seg_btn(id: impl Into<ElementId>, label: impl IntoElement, on: bool) -> S
     if on {
         d.bg(rgb(pal::PANEL)).text_color(rgb(pal::TEXT)).font_weight(FontWeight::BOLD).shadow_sm()
     } else {
-        d.text_color(rgb(pal::MUTED)).hover(|s| s.bg(rgba(0xffffff88)))
+        d.text_color(rgb(pal::MUTED)).hover(|s| s.bg(rgba(pal::SEG_HOVER)))
     }
 }
 
@@ -113,7 +115,7 @@ pub fn group(title: impl Into<SharedString>) -> Div {
 
 /// 欄の名前（小さな灰色の字）。
 pub fn label(text: impl Into<SharedString>) -> Div {
-    div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(text.into())
+    hint(text)
 }
 
 /// 説明の字（薄い灰色）。
@@ -167,12 +169,12 @@ pub fn dialog_frame(title: impl Into<SharedString>, close: Stateful<Div>, body: 
 }
 
 /// 何も無い所を押すと閉じる幕（小窓・ポップアップの後ろ。押した所の物は動かさない）。
-pub fn dismiss(window: &Window, on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+pub fn dismiss(window: &Window, on: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
     let vs = window.viewport_size();
     deferred(
-        anchored().position(gpui::point(px(0.), px(0.))).child(
-            div().id("dismiss").w(vs.width).h(vs.height).occlude().on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| on(w, cx)),
-        ),
+        anchored()
+            .position(gpui::point(px(0.), px(0.)))
+            .child(div().id("dismiss").w(vs.width).h(vs.height).occlude().on_mouse_down(MouseButton::Left, on)),
     )
     .with_priority(1)
 }

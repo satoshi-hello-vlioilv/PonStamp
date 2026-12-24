@@ -15,17 +15,13 @@ use ps_core::update::{manifest_record, sha256_file, MANIFEST, MAX_BYTES};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// 配る形のフォルダを作る（exe・名乗り・README）。version・extra は通しの確かめ（verify）が版を変えた形を作るため。
-pub fn stage(repo: &Path, exe: &Path, dest: &Path, version: Option<&str>, extra: Option<&Value>) -> Result<PathBuf, String> {
+/// 配る形のフォルダを作る（exe・名乗り・README）。extra は通しの確かめ（verify）が名乗りに足す物。
+pub fn stage(repo: &Path, exe: &Path, dest: &Path, version: &str, extra: Option<&Value>) -> Result<PathBuf, String> {
     let b = repo::brand(repo)?;
-    let version = match version {
-        Some(v) => v.to_string(),
-        None => repo::app_version(repo)?,
-    };
     let _ = std::fs::remove_dir_all(dest);
     std::fs::create_dir_all(dest).map_err(|e| format!("{} を作れません: {e}", dest.display()))?;
     std::fs::copy(exe, dest.join(&b.exe)).map_err(|e| format!("{} を写せません: {e}", exe.display()))?;
-    let mut m = manifest_record(&b.app_id, &b.name, &b.exe, &version);
+    let mut m = manifest_record(&b.app_id, &b.name, &b.exe, version);
     if let Some(Value::Object(more)) = extra {
         m.as_object_mut().expect("object").extend(more.clone());
     }
@@ -35,6 +31,7 @@ pub fn stage(repo: &Path, exe: &Path, dest: &Path, version: Option<&str>, extra:
 }
 
 /// 配る ZIP・release.json・<zip>.sha256 を out に作る。→ 要約（release.json の中身に path・files・bytes）
+/// version は通しの確かめ（verify）が版を変えた形を作るため（無ければ app/version.json の版）。
 pub fn build(repo: &Path, exe: &Path, out: &Path, version: Option<&str>, extra: Option<&Value>) -> Result<Value, String> {
     let b = repo::brand(repo)?;
     let version = match version {
@@ -43,7 +40,7 @@ pub fn build(repo: &Path, exe: &Path, out: &Path, version: Option<&str>, extra: 
     };
     std::fs::create_dir_all(out).map_err(|e| format!("{} を作れません: {e}", out.display()))?;
     let staging = out.join("stage");
-    let top = stage(repo, exe, &staging.join(&b.name), Some(&version), extra)?;
+    let top = stage(repo, exe, &staging.join(&b.name), &version, extra)?;
     let zip = zip_name(&b.name, &version);
     let zpath = out.join(&zip);
     let n = ps_core::pack::zip_dir(&top, &b.name, &zpath);

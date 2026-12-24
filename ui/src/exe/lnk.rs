@@ -39,6 +39,7 @@ impl LinkIo for OsLinks {
 
 #[cfg(windows)]
 mod imp {
+    use crate::winctl::from_wide;
     use ps_core::install::Link;
     use std::path::{Path, PathBuf};
     use windows::core::{Interface, HSTRING, PWSTR};
@@ -78,11 +79,6 @@ mod imp {
         Ok(())
     }
 
-    fn text(buf: &[u16]) -> PathBuf {
-        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        PathBuf::from(String::from_utf16_lossy(&buf[..n]))
-    }
-
     pub fn read(link: &Path) -> Option<Link> {
         with_link(|l| unsafe {
             l.cast::<IPersistFile>()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ)?;
@@ -90,7 +86,7 @@ mod imp {
             l.GetPath(&mut target, std::ptr::null_mut(), 0)?;
             l.GetWorkingDirectory(&mut wd)?;
             l.GetIconLocation(&mut icon, &mut index)?;
-            Ok(Link { target: text(&target), workdir: text(&wd), icon: text(&icon) })
+            Ok(Link { target: from_wide(&target).into(), workdir: from_wide(&wd).into(), icon: from_wide(&icon).into() })
         })
         .ok()
     }

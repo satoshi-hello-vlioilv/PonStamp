@@ -1,4 +1,4 @@
-//! 貼り付けの大きさを確かめる「ものさし」の絵（試しの PNG）。版 1.5 までの app/js/ruler.js と同じ形。
+//! 貼り付けの大きさを確かめる「ものさし」の絵（試しの PNG）。
 //!
 //! 印と同じ道（コピー・PNG 保存）を通し、Office に貼った幅が MM になるかを見る。
 //!   - 幅 MM（50mm）・高さ HEIGHT（16mm）を、解像度 dpi の画素で描く（画素の数 = mm ÷ 25.4 × dpi。印の export_px と同じ式）
@@ -7,6 +7,7 @@
 //!
 //! 精度は下の試験が確かめる（画素の数・目盛りの間隔）。
 
+use crate::pngx;
 use crate::stamp::font::{Chain, FontBook, FS};
 use tiny_skia::{Color, FillRule, Paint, Pixmap, Rect, Stroke, Transform};
 
@@ -14,13 +15,18 @@ pub const RULER_MM: f32 = 50.0;
 const HEIGHT_MM: f32 = 16.0;
 
 /// mm → いまの解像度の画素。
-pub fn ruler_px(dpi: u32, mm: f32) -> u32 {
+fn ruler_px(dpi: u32, mm: f32) -> u32 {
     (mm / 25.4 * dpi as f32).round() as u32
 }
 
 /// 数字の字体の並び（ゴシック系を先に）。
 fn gothic(book: &FontBook) -> Chain<'_> {
     book.chain_of(&["Yu Gothic UI", "Meiryo UI", "Yu Gothic", "Meiryo", "IPAPGothic", "IPAGothic", "Noto Sans CJK JP", "DejaVu Sans"])
+}
+
+/// 解像度つきの PNG（印の stamp::export_png と同じ形）。
+pub fn export_png(dpi: u32) -> Result<Vec<u8>, String> {
+    pngx::encode(&draw_ruler(dpi), dpi)
 }
 
 /// 解像度 dpi のものさしを描く（白地・不透明）。
@@ -81,7 +87,7 @@ pub fn draw_ruler(dpi: u32) -> Pixmap {
 mod tests {
     use super::*;
 
-    /// 解像度ごとに正しい画素の数と目盛りの間隔で描ける（旧 tools/ruler-eval.mjs と同じ測り方・同じ基準）:
+    /// 解像度ごとに正しい画素の数と目盛りの間隔で描ける:
     ///   - 幅の画素 = 50mm ÷ 25.4 × dpi（四捨五入）。PNG に書く解像度（pngx::with_dpi）と合わせて、貼り付け先で 50mm になる
     ///   - 目盛り（1mm ごと 49 本）の位置の誤差: いちばん大きい誤差 ≤ 半画素・平均 ≤ 0.3 画素。幅の誤差 ≤ 半画素
     ///   - 地が白く不透明

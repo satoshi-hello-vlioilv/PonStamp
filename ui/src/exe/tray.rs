@@ -9,6 +9,7 @@
 
 use crate::{Cmd, Ctx};
 use ps_core::brand::brand;
+use serde_json::Value;
 
 /// メニューに直に並べる登録した印の数（多いときは窓から）。
 pub const PRESETS_IN_MENU: usize = 10;
@@ -27,6 +28,11 @@ fn text(id: impl Into<String>, label: impl Into<String>, enabled: bool) -> Item 
     Item::Text { id: id.into(), label: label.into(), enabled }
 }
 
+/// 登録した印の名前（並びの順。番号は登録した印の番号のまま）。通知領域と右クリックのメニューが使う。
+pub fn preset_names(st: &Value) -> Vec<String> {
+    st["presets"].as_array().into_iter().flatten().map(|p| p["name"].as_str().unwrap_or("").to_string()).collect()
+}
+
 /// メニューを決める材料（窓に依らない値だけ。試験で直に作れる）。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Data {
@@ -42,10 +48,7 @@ impl Data {
     pub fn of(ctx: &Ctx) -> Data {
         let st = ctx.store.load();
         Data {
-            preset_names: st["presets"]
-                .as_array()
-                .map(|a| a.iter().map(|p| p["name"].as_str().unwrap_or("").to_string()).collect())
-                .unwrap_or_default(),
+            preset_names: preset_names(&st),
             has_last: st["last"].is_object(),
             can_autostart: ctx.installed || ctx.dev,
             autostart_on: ctx.autostart_status()["on"] == true,
@@ -127,18 +130,10 @@ mod imp {
     fn on_menu(ctx: &Ctx, id: &str) -> Vec<Cmd> {
         match id {
             "open" => vec![Cmd::Show],
-            "folder" => {
-                let dir = ctx.output_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                #[cfg(windows)]
-                let r = std::process::Command::new("explorer").arg(&dir).spawn().map(|_| ());
-                #[cfg(not(windows))]
-                let r = std::process::Command::new("xdg-open").arg(&dir).spawn().map(|_| ());
-                match r {
-                    Ok(()) => vec![],
-                    Err(e) => vec![Cmd::Toast(format!("保存フォルダを開けません: {e}"))],
-                }
-            }
+            "folder" => match crate::backend::open_output(ctx) {
+                Ok(()) => vec![],
+                Err(e) => vec![Cmd::Toast(e)],
+            },
             "autostart" => {
                 let on = ctx.autostart_status()["on"] != true;
                 let said = match autostart::set(&brand().name, on, &ctx.entry_exe()) {

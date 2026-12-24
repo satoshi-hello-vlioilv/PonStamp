@@ -59,6 +59,17 @@ impl Paths {
     pub fn want(&self) -> PathBuf {
         self.root.join("want.json")
     }
+    /// ショートカットの記録
+    pub fn install_record(&self) -> PathBuf {
+        self.root.join("install.json")
+    }
+    /// 配る入口の置き場の控え
+    pub fn entry_record(&self) -> PathBuf {
+        self.root.join("entry.json")
+    }
+    pub fn icons(&self) -> PathBuf {
+        self.root.join("icon")
+    }
     pub fn state(&self) -> PathBuf {
         self.root.join("state.json")
     }
@@ -67,10 +78,25 @@ impl Paths {
     }
 }
 
-/// JSON を読む（先頭の BOM は外す）。無い・読めなければ None。
+/// JSON の中身を読む（メモ帳が付ける先頭の BOM は外す）。
+pub fn parse_json(body: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body))
+}
+
+/// JSON を読む。無い・読めなければ None。
 pub fn read_json(p: &Path) -> Option<Value> {
-    let b = std::fs::read(p).ok()?;
-    serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok()
+    parse_json(&std::fs::read(p).ok()?).ok()
+}
+
+/// 同じ場所か（リンク・短い名前などの書き方の違いは、実際の場所に直して比べる。Windows は大文字・小文字を見ない）。
+pub fn same_place(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (x, y) = (real(a), real(b));
+    if cfg!(windows) {
+        x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase()
+    } else {
+        x == y
+    }
 }
 
 /// JSON を書く（一時ファイル → 名前の付け替え。途中で止まっても前か後のどちらか）。

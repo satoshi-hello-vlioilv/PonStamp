@@ -19,6 +19,7 @@
 
 use crate::bundle;
 use crate::repo::{self, read_json};
+use ps_core::pack::files_under;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -35,26 +36,12 @@ fn bump(v: &str, n: u64) -> String {
 
 /// フォルダの中身の要約（道と中身）。共有の配る形が変わっていないかを見る
 fn tree_digest(root: &Path) -> String {
-    let mut files = vec![];
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else {
-                files.push(p);
-            }
-        }
-    }
-    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/");
-    files.sort_by_key(|p| rel(p));
     let mut h = Sha256::new();
-    for p in files {
-        h.update(rel(&p).as_bytes());
+    for (rel, p) in files_under(root).unwrap_or_default() {
+        h.update(rel.as_bytes());
         h.update(std::fs::read(&p).unwrap_or_default());
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    format!("{:x}", h.finalize())
 }
 
 /// 版を ZIP にし、置き場の `<アプリ>/versions/<版>/` に release.json と並べて置く（画面の「版を置く」と同じ形。broken: 起動できない版の真似）
@@ -264,7 +251,7 @@ pub fn run(repo: &Path, exe: &Path, work: &Path) -> Result<bool, String> {
     let _ = std::fs::remove_dir_all(work);
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
     let (share, rel, root) = (work.join("share").join(&b.name), work.join("Releases"), work.join("root"));
-    bundle::stage(repo, exe, &share, Some(&v), None)?;
+    bundle::stage(repo, exe, &share, &v, None)?;
     let share_digest = tree_digest(&share);
     place(repo, exe, &bump(&v, 1), &rel, false)?;
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -339,7 +326,7 @@ pub fn run(repo: &Path, exe: &Path, work: &Path) -> Result<bool, String> {
     let mut r3 = Run::new(work, &root3);
     let old_running = r3.start_resident(&share.join(&b.exe), &b.exe, Duration::from_secs(60));
     c.check("7 古い版が常駐している", !old_running.is_empty(), format!("{old_running:?}"));
-    let newer = bundle::stage(repo, exe, &work.join("unzipped").join(&b.name), Some(&bump(&v, 4)), None)?;
+    let newer = bundle::stage(repo, exe, &work.join("unzipped").join(&b.name), &bump(&v, 4), None)?;
     let s = shell(&r3.open(&newer.join(&b.exe), "supersede", WAIT));
     c.check(
         "7 新しい版の exe を開くと、新しい版で開く（古い窓が前に出るだけにならない）",
@@ -362,20 +349,7 @@ pub fn run(repo: &Path, exe: &Path, work: &Path) -> Result<bool, String> {
 
 /// 作業フォルダの記録（app.log の最後の 40 行）を出す
 pub fn print_logs(work: &Path) {
-    let mut stack = vec![work.to_path_buf()];
-    let mut logs = vec![];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.file_name().is_some_and(|n| n == "app.log") {
-                logs.push(p);
-            }
-        }
-    }
-    logs.sort();
-    for p in logs {
+    for (_, p) in files_under(work).unwrap_or_default().into_iter().filter(|(_, p)| p.file_name().is_some_and(|n| n == "app.log")) {
         let text = std::fs::read_to_string(&p).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         println!("--- {}\n{}", p.display(), lines[lines.len().saturating_sub(40)..].join("\n"));

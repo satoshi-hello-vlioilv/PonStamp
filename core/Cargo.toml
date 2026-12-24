@@ -1,7 +1,7 @@
 [package]
 name = "ps-core"
 version = "0.0.0"
-description = "PonStamp の窓に依らない部品（名前と版・保存・PNG の解像度・配布と更新・ショートカットの決まり）。窓（desktop/）と道具（tools/）が使う"
+description = "PonStamp の窓に依らない部品（名前と版・保存・PNG の解像度・配布と更新・ショートカットの決まり）。画面と窓（ui/）と道具（tools/）が使う"
 edition = "2021"
 rust-version = "1.100"
 publish = false

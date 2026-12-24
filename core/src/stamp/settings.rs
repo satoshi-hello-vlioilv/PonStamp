@@ -1,7 +1,7 @@
-//! 印の設定（版 1.5 までの app/js/stamp.js の DEFAULTS・merge・TYPES・TEXT_SIZE と同じ決まり）。
+//! 印の設定。
 //!
 //! 保存（state.json の last・登録した印の s）は JSON のまま（キーの名前は前の版と同じ。store.rs）。ここはそれを型にして読み書きする。
-//! 読むときは前の版の merge と同じ決まり: 既定の項目のうち、型が合う物だけを採り、足りない物・合わない物は既定のまま。
+//! 読むときは 既定の項目のうち、型が合う物だけを採り、足りない物・合わない物は既定のまま。
 
 use super::datefmt::legacy_tpl;
 use chrono::NaiveDate;
@@ -27,7 +27,7 @@ impl Kind {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Kind> {
+    fn from_key(k: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|t| t.key() == k)
     }
 
@@ -68,7 +68,7 @@ impl Kind {
 }
 
 /// 字の大きさ（%）の下限。
-pub const TEXT_MIN: f64 = 60.0;
+const TEXT_MIN: f64 = 60.0;
 
 /// 色の候補（名前・色）。
 pub const COLORS: [(&str, &str); 5] = [("朱色", "#d6343a"), ("赤", "#e60012"), ("えんじ", "#9e1f2b"), ("藍", "#1f3a93"), ("黒", "#222222")];

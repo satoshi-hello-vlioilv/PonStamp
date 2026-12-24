@@ -1,6 +1,6 @@
-//! 入力の列（版 1.5 までの index.html の .panel）: いまの印の行・種類・印の文字（日付の書式まで）・印の見た目（色・書体）。
+//! 入力の列: いまの印の行・種類・印の文字（日付の書式まで）・印の見た目（色・書体）。
 
-use crate::shell::MainView;
+use crate::shell::{today_iso, MainView, Metrics};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn_small, dismiss, float_below, group, hint, label, menu_item, menu_list, seg, seg_btn, tip};
 use gpui::prelude::*;
@@ -11,8 +11,13 @@ use gpui_component::input::Input;
 use ps_core::stamp::settings::COLORS;
 use ps_core::stamp::{format_date, Kind, DATE_PRESETS, DATE_TOKENS};
 
+/// 名前の付いた欄。
+fn field(name: &'static str, input: impl IntoElement) -> impl IntoElement {
+    div().flex().flex_col().gap(u(4.)).child(label(name)).child(input)
+}
+
 impl MainView {
-    pub(crate) fn panel(&mut self, m: &crate::shell::Metrics, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn panel(&mut self, m: &Metrics, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kind = self.s.kind;
         div()
             .id("panel")
@@ -35,22 +40,16 @@ impl MainView {
                 }))
             })))
             .child(group("印の文字"))
-            .when(kind == Kind::Date, |d| d.child(self.field("上段（部署・会社名）", Input::new(&self.in_dept).into_any_element())))
+            .when(kind == Kind::Date, |d| d.child(field("上段（部署・会社名）", Input::new(&self.in_dept))))
             .when(matches!(kind, Kind::Mitome | Kind::Date), |d| {
-                d.child(self.field("氏名", Input::new(&self.in_name).into_any_element()))
+                d.child(field("氏名", Input::new(&self.in_name)))
                     .when(kind == Kind::Mitome, |d| d.child(hint("4文字以上は2列（右列から）で配置します")))
             })
             .when(kind == Kind::Date, |d| d.child(self.date_field(window, cx)))
-            .when(kind == Kind::Square, |d| {
-                d.child(self.field("印面の文字", Input::new(&self.in_square).into_any_element())).child(self.columns_field(cx))
-            })
+            .when(kind == Kind::Square, |d| d.child(field("印面の文字", Input::new(&self.in_square))).child(self.columns_field(cx)))
             .child(group("印の見た目"))
             .child(self.color_row(cx))
             .child(self.font_row(window, cx))
-    }
-
-    fn field(&self, name: &str, input: AnyElement) -> impl IntoElement {
-        div().flex().flex_col().gap(u(4.)).child(label(name.to_string())).child(input)
     }
 
     // ------------------------------------------------------------ いまの印の行
@@ -187,7 +186,14 @@ impl MainView {
                 cx.notify();
             })))
             .when(more_open, |d| {
-                d.child(dismiss(window, cx.listener_fn_close_more())).child(float_below(false, menu_list("dateMore", items)))
+                d.child(dismiss(
+                    window,
+                    cx.listener(|this, _, _, cx| {
+                        this.more_open = false;
+                        cx.notify();
+                    }),
+                ))
+                .child(float_below(false, menu_list("dateMore", items)))
             });
         let tokens = DATE_TOKENS.iter().map(|(t, note)| {
             let t = *t;
@@ -233,7 +239,7 @@ impl MainView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.s.date_auto = !this.s.date_auto;
                                 if !this.s.date_auto && this.s.date.is_empty() {
-                                    this.s.date = chrono::Local::now().format("%Y-%m-%d").to_string();
+                                    this.s.date = today_iso();
                                 }
                                 this.changed(window, cx);
                             }))
@@ -246,7 +252,7 @@ impl MainView {
                                     .rounded(u(3.))
                                     .border_1()
                                     .border_color(rgb(if auto { pal::FOCUS } else { pal::CHIP_LINE }))
-                                    .when(auto, |d| d.bg(rgb(pal::FOCUS)).text_color(rgb(0xffffff)).text_size(u(fs::XS)).child("✓")),
+                                    .when(auto, |d| d.bg(rgb(pal::FOCUS)).text_color(rgb(pal::ON_FILL)).text_size(u(fs::XS)).child("✓")),
                             )
                             .child("常に今日"),
                     )
@@ -260,16 +266,17 @@ impl MainView {
 
     fn columns_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let cur = self.s.sq_cols.clone();
-        div().flex().flex_col().gap(u(4.)).child(label("列数")).child(seg().children(["auto", "1", "2", "3", "4", "5"].into_iter().map(
-            |v| {
+        field(
+            "列数",
+            seg().children(["auto", "1", "2", "3", "4", "5"].into_iter().map(|v| {
                 seg_btn(format!("cols-{v}"), if v == "auto" { "自動".to_string() } else { format!("{v}列") }, cur == v).on_click(
                     cx.listener(move |this, _, window, cx| {
                         this.s.sq_cols = v.to_string();
                         this.changed(window, cx);
                     }),
                 )
-            },
-        )))
+            })),
+        )
     }
 
     // ------------------------------------------------------------ 色・書体
@@ -291,7 +298,7 @@ impl MainView {
                     .rounded_full()
                     .bg(rgb(hex))
                     .border_2()
-                    .border_color(rgb(if on { pal::TEXT } else { 0xffffff }))
+                    .border_color(rgb(if on { pal::TEXT } else { pal::PANEL }))
                     .cursor_pointer()
                     .tooltip(tip(*name))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -299,11 +306,11 @@ impl MainView {
                         this.changed(window, cx);
                     }))
             })))
-            .child(self.other_color(known, cx))
+            .child(self.other_color(known))
     }
 
     /// 決まった色に無い色（名前の付いた札。色だけの四角にしない）。
-    fn other_color(&self, known: bool, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn other_color(&self, known: bool) -> impl IntoElement {
         div()
             .id("otherColor")
             .flex()
@@ -366,37 +373,15 @@ impl MainView {
                         .child(div().text_color(rgb(pal::MUTED)).child("▾")),
                 )
                 .when(open, |d| {
-                    d.child(dismiss(window, cx.listener_fn_close_font())).child(float_below(false, menu_list("fontList", items)))
+                    d.child(dismiss(
+                        window,
+                        cx.listener(|this, _, _, cx| {
+                            this.font_open = false;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(float_below(false, menu_list("fontList", items)))
                 }),
         )
-    }
-}
-
-type CloseFn = Box<dyn Fn(&mut Window, &mut gpui::App) + 'static>;
-
-/// 「何も無い所を押すと閉じる」幕に渡す物（一覧を閉じる）。
-trait CloseFns {
-    fn listener_fn_close_more(&self) -> CloseFn;
-    fn listener_fn_close_font(&self) -> CloseFn;
-}
-
-impl CloseFns for Context<'_, MainView> {
-    fn listener_fn_close_more(&self) -> CloseFn {
-        let me = self.entity();
-        Box::new(move |_, cx| {
-            me.update(cx, |this, cx| {
-                this.more_open = false;
-                cx.notify();
-            })
-        })
-    }
-    fn listener_fn_close_font(&self) -> CloseFn {
-        let me = self.entity();
-        Box::new(move |_, cx| {
-            me.update(cx, |this, cx| {
-                this.font_open = false;
-                cx.notify();
-            })
-        })
     }
 }

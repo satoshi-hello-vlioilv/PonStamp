@@ -7,7 +7,6 @@ use ps_core::brand::brand;
 use ps_core::{files, install, pngx};
 use ps_ui::api::{Backend, Res};
 use serde_json::{json, Map, Value};
-use std::path::Path;
 use std::sync::Arc;
 
 pub struct Real {
@@ -20,25 +19,12 @@ impl Real {
     }
 }
 
-/// フォルダ・ファイルを OS の既定で開く（フォルダは開き、ファイルは置き場を選んで見せる）。
-fn open_path(p: &Path, select: bool) -> Result<(), String> {
-    #[cfg(windows)]
-    let mut c = {
-        let mut c = std::process::Command::new("explorer");
-        if select {
-            c.arg(format!("/select,{}", p.display()));
-        } else {
-            c.arg(p);
-        }
-        c
-    };
-    #[cfg(not(windows))]
-    let mut c = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(if select { p.parent().unwrap_or(p) } else { p });
-        c
-    };
-    c.spawn().map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", p.display()))
+/// 保存先のフォルダを OS の既定で開く（無ければ作る）。画面のボタンと通知領域のメニューが使う。
+pub fn open_output(ctx: &Ctx) -> Result<(), String> {
+    let dir = ctx.output_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("保存先のフォルダを作れません（{}）: {e}", dir.display()))?;
+    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(&dir).spawn().map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", dir.display()))
 }
 
 impl Backend for Real {
@@ -96,18 +82,7 @@ impl Backend for Real {
     }
 
     fn open_folder(&self) -> Res<()> {
-        let dir = self.ctx.output_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("保存先のフォルダを作れません（{}）: {e}", dir.display()))?;
-        open_path(&dir, false)
-    }
-
-    /// 保存したファイルのフォルダを開き、そのファイルを選んだ状態にする。
-    fn reveal(&self, path: &str) -> Res<()> {
-        let p = Path::new(path);
-        if path.is_empty() || !p.exists() {
-            return Err("そのファイルが見つかりません（移したか消したかもしれません）".into());
-        }
-        open_path(p, true)
+        open_output(&self.ctx)
     }
 
     fn set_autostart(&self, on: bool) -> Res<Value> {
@@ -118,10 +93,6 @@ impl Backend for Real {
         autostart::set(&brand().name, on, &ctx.entry_exe())?;
         send(Cmd::Refresh);
         Ok(ctx.autostart_status())
-    }
-
-    fn update_status(&self) -> Value {
-        self.ctx.updater.status()
     }
 
     fn update_check(&self) -> Res<()> {
@@ -147,7 +118,7 @@ impl Backend for Real {
         install::make(&self.ctx.paths, &lnk::places(), &lnk::OsLinks, &self.ctx.names())
     }
 
-    fn shortcut_decline(&self) -> Res<Value> {
+    fn shortcut_decline(&self) -> Res<()> {
         install::decline(&self.ctx.paths)
     }
 
@@ -173,13 +144,5 @@ impl Backend for Real {
 
     fn notify(&self, text: &str) {
         send(Cmd::Toast(text.to_string()));
-    }
-
-    fn hide(&self) {
-        send(Cmd::Hide);
-    }
-
-    fn quit(&self) {
-        send(Cmd::Quit);
     }
 }

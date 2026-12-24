@@ -16,7 +16,7 @@
 
 | 場所 | 中身 | 言葉 |
 |---|---|---|
-| `app/` | 名前の 1 か所の定義 `brand.json`・版と更新履歴 `version.json`・アイコン `stamp.ico`（画面は `ui/` へ移した） | JSON |
+| `app/` | 名前の 1 か所の定義 `brand.json`・版と更新履歴 `version.json`・アイコン `stamp.ico` | JSON |
 | `core/` | 窓に依らない部品 `ps_core`（名前と版・release.json と名乗りの形・ZIP・指紋・配布と更新・保存・印影の描画・日付の書式・登録した印の並び・ものさし）。窓と道具が同じ決まりを使う | Rust |
 | `ui/` | 画面と窓（GPUI）。画面・常駐・保存・クリップボード・配布と更新・自己診断。画面を撮る `examples/shoot.rs` も | Rust |
 | `tools/` | 開発の道具 `ps-tools`（配る ZIP・版の記録・更新の通し・採点・Windows 向けの確かめ。試験も中に） | Rust |

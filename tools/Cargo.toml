@@ -3,7 +3,7 @@ name = "ps-tools"
 version = "0.0.0"
 description = "PonStamp の開発の道具（配る ZIP・版の記録・更新の通し・採点・Windows 向けの確かめ・自己診断の結果）。`cargo tools <命令>`"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.100"
 publish = false
 
 [[bin]]

@@ -1,6 +1,6 @@
 //! PNG の解像度（pHYs）と、クリップボードへ渡す絵（DIB）。
 //!
-//! 画面（canvas）が作る PNG には解像度が無いので、Word・Excel などは 96 dpi と見なして貼り付ける。600 dpi で作った 10.5mm の印
+//! 描いたままの PNG には解像度が無いので、Word・Excel などは 96 dpi と見なして貼り付ける。600 dpi で作った 10.5mm の印
 //! （248px）は 65.6mm になってしまう。そこで保存・コピーのときに pHYs（1 m あたりの画素の数）を書き、貼り付け先で指定の mm になるようにする。
 
 /// PNG の頭。
@@ -30,7 +30,7 @@ fn crc32(parts: &[&[u8]]) -> u32 {
 }
 
 /// 1 インチあたりの点（dpi）→ 1 m あたりの点（pHYs の単位）。
-pub fn dots_per_meter(dpi: u32) -> u32 {
+fn dots_per_meter(dpi: u32) -> u32 {
     (dpi as f64 / 0.0254).round() as u32
 }
 
@@ -64,6 +64,11 @@ fn push_chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
     out.extend_from_slice(kind);
     out.extend_from_slice(data);
     out.extend_from_slice(&crc32(&[kind, data]).to_be_bytes());
+}
+
+/// 絵を解像度つきの PNG にする。
+pub fn encode(pm: &tiny_skia::Pixmap, dpi: u32) -> Result<Vec<u8>, String> {
+    with_dpi(&pm.encode_png().map_err(|e| format!("画像を作れません: {e}"))?, dpi)
 }
 
 /// PNG に解像度を書く（前の pHYs は外し、IHDR の直後に置く）。

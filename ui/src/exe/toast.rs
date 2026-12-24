@@ -2,6 +2,7 @@
 
 use gpui::prelude::*;
 use gpui::{div, point, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds, WindowKind, WindowOptions};
+use ps_ui::theme::{pal, ui_font};
 use std::time::Duration;
 
 struct Toast {
@@ -15,10 +16,10 @@ impl Render for Toast {
             .flex()
             .items_center()
             .px(px(16.))
-            .bg(rgb(0x1d2330))
-            .text_color(rgb(0xffffff))
+            .bg(rgb(pal::TOAST))
+            .text_color(rgb(pal::ON_FILL))
             .text_size(px(14.))
-            .font_family(ps_ui::theme::ui_font())
+            .font_family(ui_font())
             .child(self.text.clone())
     }
 }

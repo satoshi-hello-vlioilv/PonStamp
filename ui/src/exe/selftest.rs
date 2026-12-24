@@ -3,13 +3,14 @@
 //! 本物の窓（Windows は Win32・Linux は X）で、画面と窓の命令が通しで動くかを確かめ、結果を書いて終わる。
 //! 保存・コピーは、画面が使うのと同じ口（`Backend`）と本物のボタンを通す（口を飛ばして中身を直に呼ぶと、口の不具合〈値を落とす〉を見逃す。
 //! 1.1.0 で、コピー・保存が「解像度の値が違います」で止まったのを見逃した）。
-//! 保存した PNG の解像度は、書き終えたあとにここで読んで確かめる。結果の形は版 1.5 までと同じ
-//! （`cargo tools verify` が読む）: { ok, results: [{name, ok, info}], saved: […], shell: {…} }
+//! 保存した PNG の解像度は、書き終えたあとにここで読んで確かめる。結果の形
+//! （`cargo tools selftest`・`verify` が読む）: { ok, results: [{name, ok, info}], saved: […], shell: {…} }
 
 use crate::{locate::log, Ctx};
-use gpui::{AnyWindowHandle, App};
+use gpui::{App, AsyncApp};
 use ps_core::install;
 use ps_core::stamp::{export_png, Kind, Settings};
+use ps_ui::on_main;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -44,17 +45,27 @@ impl Run {
     }
 }
 
+/// 望みの知らせが出るまで待つ（5 秒まで。出なければ、そのとき出ている知らせ）。→ (知らせの字, 失敗の知らせか)
+async fn wait_toast(cx: &mut AsyncApp, want: fn(&str) -> bool) -> (String, bool) {
+    let mut toast = None;
+    for _ in 0..50 {
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+        toast = cx.update(|cx| on_main(cx, |me, _| me.toast_text())).flatten();
+        if toast.as_ref().is_some_and(|(t, _)| want(t)) {
+            break;
+        }
+    }
+    toast.unwrap_or_default()
+}
+
 /// 画面が出たあとに診断を始める（窓の糸で、確かめの合間に画面を動かす）。
-pub fn start(ctx: Arc<Ctx>, win: AnyWindowHandle, cx: &mut App) {
+pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut run = Run { results: vec![], saved: vec![] };
-        let view = |cx: &mut gpui::AsyncApp| cx.update(|cx| ps_ui::scenes::try_main_view(cx));
         // 1. 画面が描けた（プレビューに色が付く）
         let mut ready = false;
         for _ in 0..100 {
-            if let Some(v) = view(cx) {
-                ready = cx.update(|cx| v.read(cx).has_preview());
-            }
+            ready = cx.update(|cx| on_main(cx, |me, _| me.has_preview())).unwrap_or(false);
             if ready {
                 break;
             }
@@ -62,7 +73,7 @@ pub fn start(ctx: Arc<Ctx>, win: AnyWindowHandle, cx: &mut App) {
         }
         run.check("プレビューが描ける", ready, if ready { "描けた" } else { "出ない" });
         let backend = cx.update(|cx| ps_ui::api::api(cx).0);
-        let base = view(cx).map(|v| cx.update(|cx| v.read(cx).current_settings().clone())).unwrap_or_default();
+        let base = cx.update(|cx| on_main(cx, |me, _| me.current_settings().clone())).unwrap_or_default();
         // 2. 印の種類ごとに書き出し、窓に保存させる（解像度つき）
         for kind in Kind::ALL {
             let s = Settings { kind, dpi: 600, ..base.clone() };
@@ -93,40 +104,16 @@ pub fn start(ctx: Arc<Ctx>, win: AnyWindowHandle, cx: &mut App) {
         let c = cx.background_executor().spawn(async move { b.copy_png(export_png(&one)?, 300) }).await;
         run.check("クリップボードへ置ける", matches!(c, Ok(n) if n == cfg!(windows)), format!("{c:?}"));
         // 3b. 本物の「コピー」: 押すと知らせが「コピーしました」になる（失敗の知らせが出ない）
-        if let Some(v) = view(cx) {
-            cx.update(|cx| v.update(cx, |me, cx| me.copy_stamp(cx)));
-            let mut toast = None;
-            for _ in 0..50 {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
-                toast = cx.update(|cx| v.read(cx).toast_text());
-                if toast.is_some() {
-                    break;
-                }
-            }
-            let (text, err) = toast.unwrap_or_default();
-            run.check("コピーのボタンで、コピーできる", text.starts_with("コピーしました") && !err, text);
-            // 3c. 通知領域・右クリックのメニューからのコピー（窓の頼み Cmd::Copy と同じ道）
-            cx.update(|cx| v.update(cx, |me, cx| me.copy_for("last", cx)));
-            let mut toast = None;
-            for _ in 0..50 {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
-                toast = cx.update(|cx| v.read(cx).toast_text());
-                if toast.as_ref().is_some_and(|(t, _)| t.contains("をコピーしました")) {
-                    break;
-                }
-            }
-            let (text, err) = toast.unwrap_or_default();
-            run.check("メニューからのコピーができる", text.contains("をコピーしました") && !err, text);
-        }
+        cx.update(|cx| on_main(cx, |me, cx| me.copy_stamp(cx)));
+        let (text, err) = wait_toast(cx, |_| true).await;
+        run.check("コピーのボタンで、コピーできる", text.starts_with("コピーしました") && !err, text);
+        // 3c. 通知領域・右クリックのメニューからのコピー（窓の頼み Cmd::Copy と同じ道）
+        cx.update(|cx| on_main(cx, |me, cx| me.copy_for("last", cx)));
+        let (text, err) = wait_toast(cx, |t| t.contains("をコピーしました")).await;
+        run.check("メニューからのコピーができる", text.contains("をコピーしました") && !err, text);
         // 3d. ものさし（印と同じ道。Windows は窓が解像度つきで置く）
         let b = backend.clone();
-        let r = cx
-            .background_executor()
-            .spawn(async move {
-                let png = ps_core::ruler::draw_ruler(300).encode_png().map_err(|e| e.to_string())?;
-                b.copy_png(png, 300)
-            })
-            .await;
+        let r = cx.background_executor().spawn(async move { b.copy_png(ps_core::ruler::export_png(300)?, 300) }).await;
         run.check("ものさしをコピーできる", matches!(r, Ok(n) if n == cfg!(windows)), format!("{r:?}"));
         // 4. 登録した印を覚え、読み直せる
         let before = ctx.store.load();
@@ -144,7 +131,6 @@ pub fn start(ctx: Arc<Ctx>, win: AnyWindowHandle, cx: &mut App) {
         // 5. 画面の止まりが無い
         let panics = PANICS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         run.check("画面のエラーが無い", panics.is_empty(), panics.join(" / "));
-        let _ = win;
         let ok = run.results.iter().all(|r| r["ok"] == true);
         finish(&ctx, json!({"ok": ok, "results": run.results, "saved": run.saved}));
     })

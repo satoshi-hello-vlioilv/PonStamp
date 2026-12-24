@@ -1,4 +1,4 @@
-//! 設定と登録した印（作業場所の state.json）。画面が読む形（キーの名前）は旧 Flask 版と同じ。
+//! 設定と登録した印（作業場所の state.json）。画面が読む形（キーの名前）は前の形（Flask 版）と同じ。
 //!
 //! ```text
 //! { presets: [{name, s}], last: {…最後の印…}, outputDir: "保存先", updateSource: "更新の置き場", … }
@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// 登録できる印の数の上限（トレイのメニューに並ぶので、多すぎないように）。
-pub const MAX_PRESETS: usize = 50;
+const MAX_PRESETS: usize = 50;
 /// 画面が書いてよい設定のキー（ほかは断る。画面の不具合で state.json を壊さない）。
-pub const SETTINGS: &[&str] = &["outputDir", "updateSource", "releaseFolder", "versionsFolder", "zoom"];
+const SETTINGS: &[&str] = &["outputDir", "updateSource", "releaseFolder", "versionsFolder", "zoom"];
 
 pub struct Store {
     path: PathBuf,

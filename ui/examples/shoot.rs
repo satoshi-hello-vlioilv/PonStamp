@@ -1,4 +1,4 @@
-//! 画面の撮影（窓を出さずに描いて PNG にする。版 1.5 までの tools/ui-check.mjs・ui-variants.mjs の代わり）。
+//! 画面の撮影（窓を出さずに描いて PNG にする）。
 //!
 //!     cargo run -p ponstamp-ui --example shoot -- <出力フォルダ> [--scenes mitome,date] [--sizes 1728x1152,1536x864,1280x720] [--first]
 //!
@@ -26,7 +26,7 @@ fn main() {
     let want: Option<Vec<String>> = arg("--scenes").map(|s| s.split(',').map(str::to_string).collect());
     let first = args.iter().any(|a| a == "--first");
     std::fs::create_dir_all(&out).expect("出力フォルダを作れません");
-    let font = std::env::var("PS_UI_FONT").unwrap_or_else(|_| "IPAPGothic".into());
+    let font = ps_ui::theme::ui_font();
     let mut failed = 0;
     let mut scenes: Vec<&str> = vec!["start"];
     scenes.extend(ps_ui::scenes::NAMES.iter().copied().filter(|n| *n != "mitome"));

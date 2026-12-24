@@ -63,10 +63,11 @@ pub fn remove(app: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 mod imp {
+    use crate::winctl::put_text;
     use std::path::Path;
     use windows::core::HSTRING;
     use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_SZ};
+    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyW, RegDeleteTreeW, HKEY, HKEY_CURRENT_USER};
 
     const BASE: &str = r"Software\Classes\Directory\Background\shell";
 
@@ -79,24 +80,14 @@ mod imp {
         Ok(key)
     }
 
-    fn set(key: HKEY, name: &str, value: &str) -> Result<(), String> {
-        let wide: Vec<u16> = value.encode_utf16().chain([0]).collect();
-        let bytes: Vec<u8> = wide.iter().flat_map(|c| c.to_le_bytes()).collect();
-        let r = unsafe { RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(&bytes)) };
-        if r.is_err() {
-            return Err(format!("右クリックのメニュー（レジストリ）を書けません: {}", r.to_hresult().message()));
-        }
-        Ok(())
-    }
-
     /// キーを作って値を書き、閉じる（name が空なら既定の値）。
     fn put(path: &str, values: &[(&str, &str)]) -> Result<(), String> {
         let key = create(path)?;
-        let r = values.iter().try_for_each(|(n, v)| set(key, n, v));
+        let r = values.iter().try_for_each(|(n, v)| put_text(key, n, v));
         unsafe {
             let _ = RegCloseKey(key);
         }
-        r
+        r.map_err(|e| format!("右クリックのメニュー（レジストリ）を書けません: {e}"))
     }
 
     /// items: (キー, 見出し, 起動の文)

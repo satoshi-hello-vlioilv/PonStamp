@@ -31,6 +31,8 @@ use ps_core::brand::{brand, version};
 use ps_core::paths::Paths;
 use ps_core::store::Store;
 use ps_core::{distribute, install, update};
+use ps_ui::on_main;
+use ps_ui::shell::MIN_VIEW;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
@@ -133,9 +135,7 @@ impl Ctx {
             return;
         }
         let st = self.store.load();
-        let names: Vec<String> =
-            st["presets"].as_array().map(|a| a.iter().filter_map(|p| p["name"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-        let rows = shellmenu::entries(&self.entry_exe(), st["last"].is_object(), &names, tray::PRESETS_IN_MENU);
+        let rows = shellmenu::entries(&self.entry_exe(), st["last"].is_object(), &tray::preset_names(&st), tray::PRESETS_IN_MENU);
         if let Err(e) = shellmenu::sync(&brand().name, shortcut_icon(&self.paths), &rows) {
             log(&format!("MENU {e}"));
         }
@@ -405,7 +405,7 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                     cmds.push(Cmd::Copy(which));
                 }
                 if ctx.selftest.is_some() {
-                    selftest::start(ctx.clone(), win, cx);
+                    selftest::start(ctx.clone(), cx);
                 }
             }
             let mut quit = false;
@@ -414,9 +414,7 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                     Cmd::Show => {
                         let _ = cx.update_window(win, |_, window, cx| {
                             winctl::show(window);
-                            if let Some(v) = ps_ui::scenes::try_main_view(cx) {
-                                v.update(cx, |me, cx| me.on_shown(window, cx));
-                            }
+                            on_main(cx, |me, cx| me.on_shown(window, cx));
                         });
                     }
                     Cmd::Hide => {
@@ -432,14 +430,10 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                         quit = true;
                     }
                     Cmd::Copy(which) => {
-                        if let Some(v) = ps_ui::scenes::try_main_view(cx) {
-                            v.update(cx, |me, cx| me.copy_for(&which, cx));
-                        }
+                        on_main(cx, |me, cx| me.copy_for(&which, cx));
                     }
                     Cmd::Update(st) => {
-                        if let Some(v) = ps_ui::scenes::try_main_view(cx) {
-                            v.update(cx, |me, cx| me.set_update(st, cx));
-                        }
+                        on_main(cx, |me, cx| me.set_update(st, cx));
                         if let Some(t) = &tray {
                             t.refresh(&ctx);
                         }
@@ -448,10 +442,8 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                         if let Some(t) = &tray {
                             t.refresh(&ctx);
                         }
-                        if let Some(v) = ps_ui::scenes::try_main_view(cx) {
-                            let st = ps_ui::api::api(cx).0.load();
-                            v.update(cx, |me, cx| me.refresh(st, cx));
-                        }
+                        let st = ps_ui::api::api(cx).0.load();
+                        on_main(cx, |me, cx| me.refresh(st, cx));
                     }
                 }
             }
@@ -571,7 +563,7 @@ fn main() {
         let opts = WindowOptions {
             titlebar: Some(TitlebarOptions { title: Some(format!("{} — {}", b.name, b.subtitle).into()), ..Default::default() }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(900.), px(620.))),
+            window_min_size: Some(size(px(MIN_VIEW.0), px(MIN_VIEW.1))),
             app_id: Some(b.app_id.clone()),
             show: !ctx.tray_only,
             ..Default::default()

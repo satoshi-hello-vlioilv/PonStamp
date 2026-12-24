@@ -14,6 +14,7 @@
 //! - 置き場の下を 4 段まで（見るフォルダは 600 個まで）たどり、目印の app_id が合うものだけを使う。点で始まるフォルダ（置いている途中・消している途中）は見ない
 //! - 書いた場所が無ければ、BOX の見え方の違いを付け直して探す（resolve_source）。候補は「;」か改行で複数・%環境変数% も使える
 
+use crate::paths::parse_json;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
@@ -83,15 +84,21 @@ impl Release {
     }
 }
 
-/// release.json を読む。app_id が違えば Ok(None)（ほかのアプリ）。形が違えば理由。
-pub fn read_release(dir: &Path, app_id: &str) -> Result<Option<Release>, String> {
+/// 置き場の目印（JSON）を読む。無い・app_id が違う（ほかのアプリ）なら Ok(None)。読めない・形が違えば理由。
+fn read_mark(file: &Path, app_id: &str) -> Result<Option<Value>, String> {
+    let body = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: 読めません（{e}）", file.display())),
+    };
+    let v = parse_json(&body).map_err(|e| format!("{}: 形が違います（{e}）", file.display()))?;
+    Ok((v["app_id"].as_str() == Some(app_id)).then_some(v))
+}
+
+/// release.json を読む（無い・ほかのアプリなら Ok(None)）。形が違えば理由。
+fn read_release(dir: &Path, app_id: &str) -> Result<Option<Release>, String> {
     let file = dir.join(MARKER);
-    let bytes = std::fs::read(&file).map_err(|e| format!("{}: 読めません（{e}）", file.display()))?;
-    let v: Value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
-        .map_err(|e| format!("{}: 形が違います（{e}）", file.display()))?;
-    if v["app_id"].as_str() != Some(app_id) {
-        return Ok(None);
-    }
+    let Some(v) = read_mark(&file, app_id)? else { return Ok(None) };
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let bad = |why: &str| Err(format!("{}: {why}", file.display()));
     if v["schema"].as_i64() != Some(1) {
@@ -119,23 +126,14 @@ pub struct Distribute {
 }
 
 impl Distribute {
-    pub fn set_at(&self) -> String {
+    fn set_at(&self) -> String {
         self.raw["setAt"].as_str().unwrap_or("").to_string()
     }
 }
 
 fn read_distribute(dir: &Path, app_id: &str) -> Result<Option<Distribute>, String> {
     let file = dir.join(DISTRIBUTE);
-    let bytes = match std::fs::read(&file) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: 読めません（{e}）", file.display())),
-    };
-    let v: Value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
-        .map_err(|e| format!("{}: 形が違います（{e}）", file.display()))?;
-    if v["app_id"].as_str() != Some(app_id) {
-        return Ok(None);
-    }
+    let Some(v) = read_mark(&file, app_id)? else { return Ok(None) };
     let version = v["version"].as_str().unwrap_or("").to_string();
     if v["schema"].as_i64() != Some(1) || parse_version(&version).is_none() {
         return Err(format!("{}: 形が違います（schema 1・version X.Y.Z）", file.display()));
@@ -173,7 +171,20 @@ impl Scan {
     }
 }
 
-/// 置き場の下を 3 段まで見て、このアプリの版と配る版を集める。
+/// 下のフォルダ（名前順。点で始まるフォルダは見ない）。
+fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
+}
+
+/// 置き場の下を MAX_DEPTH 段まで見て、このアプリの版と配る版を集める。
 pub fn scan(root: &Path, app_id: &str) -> Scan {
     let mut out = Scan::default();
     let mut queue = vec![(root.to_path_buf(), 0usize)];
@@ -205,24 +216,15 @@ pub fn scan(root: &Path, app_id: &str) -> Scan {
         if depth >= MAX_DEPTH {
             continue;
         }
-        let mut subs: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-            .map(|e| e.path())
-            .collect();
-        subs.sort();
-        subs.reverse(); // pop で名前順に見る
-        queue.extend(subs.into_iter().map(|p| (p, depth + 1)));
+        // pop で名前順に見る
+        queue.extend(subdirs(&dir).into_iter().rev().map(|p| (p, depth + 1)));
     }
     out.versions.sort_by(|a, b| a.dir.cmp(&b.dir));
     out
 }
 
 /// `%NAME%` を環境変数で展開する（無ければそのまま残す）。
-pub fn expand_vars(s: &str) -> String {
+fn expand_vars(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(i) = rest.find('%') {
@@ -258,7 +260,7 @@ fn names_of(p: &Path) -> Vec<String> {
 
 /// 書いた場所が無ければ、その PC で実在するいちばん深いフォルダから、下の名前を付け直して探す（BOX の見え方の違い）。
 /// 1. 上の階層が見えない人: 下の名前を前から外す  2. 上の階層も見える人: 1 つ下のフォルダに入れる。→ (見つけた場所, 付け直したか)
-pub fn resolve_source(given: &Path) -> Option<(PathBuf, bool)> {
+fn resolve_source(given: &Path) -> Option<(PathBuf, bool)> {
     if given.is_dir() {
         return Some((given.to_path_buf(), false));
     }
@@ -275,16 +277,8 @@ pub fn resolve_source(given: &Path) -> Option<(PathBuf, bool)> {
         }
     }
     // 2. 1 つ下のフォルダに入れる（名前順・点で始まるフォルダは見ない）
-    let mut subs: Vec<PathBuf> = std::fs::read_dir(&base)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !e.file_name().to_string_lossy().starts_with('.'))
-        .map(|e| e.path())
-        .collect();
-    subs.sort();
-    for s in subs.iter().take(200) {
-        let p = rest.iter().fold(s.clone(), |a, n| a.join(n));
+    for s in subdirs(&base).into_iter().take(200) {
+        let p = rest.iter().fold(s, |a, n| a.join(n));
         if p.is_dir() {
             return Some((p, true));
         }

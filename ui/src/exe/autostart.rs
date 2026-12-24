@@ -40,11 +40,12 @@ pub fn set(name: &str, on: bool, exe: &Path) -> Result<(), String> {
 
 #[cfg(windows)]
 mod imp {
+    use crate::winctl::{from_wide, put_text};
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
-        KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ,
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE,
+        REG_SAM_FLAGS,
     };
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -69,10 +70,7 @@ mod imp {
             } else {
                 let mut buf = vec![0u16; (size as usize).div_ceil(2)];
                 let r = RegQueryValueExW(key, PCWSTR(n.as_ptr()), None, None, Some(buf.as_mut_ptr().cast()), Some(&mut size));
-                r.is_ok().then(|| {
-                    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-                    String::from_utf16_lossy(&buf[..end])
-                })
+                r.is_ok().then(|| from_wide(&buf))
             }
         };
         unsafe {
@@ -83,16 +81,11 @@ mod imp {
 
     pub fn write(name: &str, command: &str) -> Result<(), String> {
         let key = open(KEY_SET_VALUE)?;
-        let wide: Vec<u16> = command.encode_utf16().chain([0]).collect();
-        let bytes: Vec<u8> = wide.iter().flat_map(|c| c.to_le_bytes()).collect();
-        let r = unsafe { RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(&bytes)) };
+        let r = put_text(key, name, command);
         unsafe {
             let _ = RegCloseKey(key);
         }
-        if r.is_err() {
-            return Err(format!("起動時の設定（レジストリ）を書けません: {}", r.to_hresult().message()));
-        }
-        Ok(())
+        r.map_err(|e| format!("起動時の設定（レジストリ）を書けません: {e}"))
     }
 
     pub fn remove(name: &str) -> Result<(), String> {
