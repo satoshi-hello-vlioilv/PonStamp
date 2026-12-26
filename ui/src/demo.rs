@@ -412,3 +412,19 @@ pub fn screen(w: u32, h: u32, scale: f32) -> Screen {
     let windows = [area(tx, ty, tw, th), area(sx, sy, sw, sh)].into_iter().filter_map(|a| a.clip(whole)).collect();
     Screen { x: 0, y: 0, scale, image: Arc::new(pm), windows, cursor: Some(((sx + sw * 0.3) as i32, (sy + sh * 0.5) as i32)) }
 }
+
+/// 作り物の窓を開く（試験用。描かずに動かす）。
+#[cfg(test)]
+pub(crate) fn headless(w: f32, h: f32) -> (gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
+    let ts = std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new(&crate::theme::ui_font()));
+    let mut cx = gpui::HeadlessAppContext::with_platform(ts, std::sync::Arc::new(crate::Assets), || Ok(None));
+    let win = cx
+        .open_window(gpui::size(gpui::px(w), gpui::px(h)), |window, cx| {
+            crate::init(cx);
+            crate::connect(cx, std::sync::Arc::new(Demo::new("2.1.0")));
+            crate::main_view(window, cx)
+        })
+        .expect("窓を作れません");
+    cx.run_until_parked();
+    (cx, win.into())
+}

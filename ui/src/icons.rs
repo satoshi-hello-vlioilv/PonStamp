@@ -33,6 +33,7 @@ icon_assets!(
         ShieldCheck,
         Square,
         Stamp,
+        Trash,
         Type,
         Undo2,
         X

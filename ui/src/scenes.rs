@@ -16,11 +16,20 @@ use std::sync::Arc;
 pub const NAMES: &[&str] = &[
     "home",
     "home-shots",
+    "home-many",
+    "large-many",
+    "home-removed",
+    "large-capture-many",
+    "large-capture-removed",
+    "large-capture-saved",
     "capture-empty",
     "capture",
     "capture-text",
     "capture-crop",
     "capture-stamp",
+    "capture-many",
+    "capture-removed",
+    "capture-removed-all",
     "mitome",
     "date",
     "square",
@@ -64,10 +73,21 @@ pub const SCALE: f32 = 1.25;
 
 /// 書き込みの見本（道具ごとに 1 つずつ）を入れた、撮った画像を開く。
 fn annotated(me: &mut MainView, cx: &mut Context<MainView>) {
+    take_two(me, true, cx);
+    mark_up(me, cx);
+}
+
+/// 2 つの窓を撮る（aloud: コピーの知らせを出す）。
+fn take_two(me: &mut MainView, aloud: bool, cx: &mut Context<MainView>) {
     let (w, h, k) = (1600, 1000, 1.25);
     let screen = demo::screen(w, h, k);
-    me.take_shot(screen.cut(screen.windows[0]), k, true, cx);
-    me.take_shot(screen.cut(screen.windows[1]), k, true, cx);
+    for a in screen.windows.iter().take(2) {
+        me.take_shot(screen.cut(*a), k, aloud, cx);
+    }
+}
+
+/// いま開いている 1 枚に、いろいろ書き込む。
+fn mark_up(me: &mut MainView, cx: &mut Context<MainView>) {
     let (red, yellow, blue) = (COLORS[0].0, COLORS[1].0, COLORS[3].0);
     me.capture.update(cx, |v, cx| {
         for (shape, color) in [
@@ -83,6 +103,27 @@ fn annotated(me: &mut MainView, cx: &mut Context<MainView>) {
         ] {
             v.add_mark(shape, color, cx);
         }
+    });
+}
+
+/// 何枚も撮った状態（覚えておける 8 枚。2 枚は保存済み）。
+fn several(me: &mut MainView, cx: &mut Context<MainView>) {
+    let (w, h, k) = (1600, 1000, 1.25);
+    let screen = demo::screen(w, h, k);
+    let full = ps_core::shot::Area { x: 0, y: 0, w: w as i32, h: h as i32 };
+    for a in [full, screen.windows[1], screen.windows[0], full, screen.windows[1], screen.windows[0]] {
+        me.take_shot(screen.cut(a), k, false, cx);
+    }
+    take_two(me, false, cx);
+    mark_up(me, cx);
+    me.capture.update(cx, |v, cx| {
+        for (i, at) in ["15:42", "15:41", "14:08", "13:30", "11:15", "10:20", "9:02", "9:01"].into_iter().enumerate() {
+            v.shots[i].at = at.into();
+        }
+        for i in [2, 4] {
+            v.mark_saved(v.shots[i].id, cx);
+        }
+        v.open(1, cx);
     });
 }
 
@@ -150,7 +191,7 @@ pub fn run(name: &'static str, window: &mut Window, cx: &mut App) {
     crate::on_main(cx, |me, cx| {
         // 電子印の場面は電子印の画面で撮る
         me.page = match name {
-            "home" | "home-shots" | "large-home" => Page::Home,
+            "home" | "home-shots" | "home-many" | "home-removed" | "large-many" | "large-home" => Page::Home,
             n if n.contains("capture") => Page::Capture,
             _ => Page::Stamp,
         };
@@ -158,6 +199,36 @@ pub fn run(name: &'static str, window: &mut Window, cx: &mut App) {
             return admin(n, name.starts_with("large"), me, window, cx);
         }
         match name {
+            "home-many" => {
+                several(me, cx);
+                me.page = Page::Home;
+            }
+            "capture-many" => several(me, cx),
+            "large-capture-many" => {
+                me.set_zoom(125, window, cx);
+                several(me, cx);
+            }
+            "capture-removed" | "capture-removed-all" | "home-removed" | "large-capture-removed" | "large-capture-saved" => {
+                several(me, cx);
+                if name.starts_with("home") {
+                    me.page = Page::Home;
+                }
+                if name.starts_with("large") {
+                    me.set_zoom(125, window, cx);
+                }
+                me.capture.update(cx, |v, cx| {
+                    if name.ends_with("all") {
+                        v.remove_all(cx)
+                    } else {
+                        let ids = [v.shots[1].id, v.shots[3].id];
+                        v.remove(&ids, cx)
+                    }
+                });
+                if name.ends_with("saved") {
+                    // 消した知らせが出ている間に保存した（知らせが 2 つ・長い字）
+                    me.say(crate::shell::saved_text(r"C:\Users\yamada\Pictures\画面キャプチャ\画面_20261226_154230.png"), false, cx);
+                }
+            }
             "home-shots" => {
                 annotated(me, cx);
                 me.page = Page::Home;
@@ -171,6 +242,11 @@ pub fn run(name: &'static str, window: &mut Window, cx: &mut App) {
                     _ => Tool::Stamp,
                 };
                 me.capture.update(cx, |v, cx| v.pick_tool(tool, cx));
+            }
+            "large-many" => {
+                me.set_zoom(125, window, cx);
+                several(me, cx);
+                me.page = Page::Home;
             }
             "large-capture" => {
                 me.set_zoom(125, window, cx);

@@ -7,11 +7,11 @@ use crate::api::Take;
 use crate::icons::{icon, Ic};
 use crate::imaging;
 use crate::theme::{fs, pal, u};
-use crate::widgets::{btn_primary, btn_small, hint, keycap, seg, seg_btn, tip};
+use crate::widgets::{btn_primary, btn_small, hint, keycap, seg, seg_btn, tip, toast_box};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, fill, img, point, px, rgb, rgba, size, AnyElement, Bounds, Context, CursorStyle, Entity, EventEmitter, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, Window,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, SharedString, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use ps_core::shot::mark::{COLORS, SIZES};
@@ -24,6 +24,10 @@ use tiny_skia::Pixmap;
 
 /// 覚えておく枚数（アプリを終えると消える。残したい物は保存する）。
 const KEEP: usize = 8;
+/// 下の帯（撮った画像の並び）の高さ。
+pub(crate) const STRIP: f32 = 90.0;
+/// 札の下の段（時刻・保存済み・消す）の高さ。
+pub(crate) const TILE_FOOT: f32 = 24.0;
 /// 見本の大きさの上限（画素）。
 const THUMB: (f32, f32) = (260.0, 160.0);
 /// 待ってから撮る秒数の選び。
@@ -35,10 +39,14 @@ pub enum Event {
     Copy,
     Save,
     OpenFolder,
+    /// 並びから消した（元に戻せる枚数）
+    Removed(usize),
 }
 
 /// 撮った 1 枚。
 pub(crate) struct Shot {
+    /// 撮った順の番号（並びが変わっても、同じ 1 枚を指し続ける）
+    pub id: u64,
     pub doc: Doc,
     pub thumb: Option<Arc<RenderImage>>,
     /// 撮った時刻（15:30）
@@ -65,6 +73,12 @@ pub(crate) struct StampPick {
 pub struct CaptureView {
     pub(crate) shots: Vec<Shot>,
     pub(crate) cur: usize,
+    last_id: u64,
+    /// 並びから消した物（元に戻せる間だけ持つ）と、消す前に開いていた 1 枚
+    removed: Vec<Shot>,
+    was_open: Option<u64>,
+    /// いま言う知らせ（コピー・保存できた、など）
+    pub(crate) said: Option<SharedString>,
     pub(crate) stamps: Vec<StampPick>,
     stamp: usize,
     /// 撮り方ごとのショートカットキー（画面に出す字）
@@ -128,6 +142,10 @@ impl CaptureView {
         CaptureView {
             shots: vec![],
             cur: 0,
+            last_id: 0,
+            removed: vec![],
+            was_open: None,
+            said: None,
             stamps: vec![],
             stamp: 0,
             keys: Default::default(),
@@ -162,7 +180,9 @@ impl CaptureView {
         self.reset(cx);
         let doc = Doc::new(Arc::new(image), scale);
         let thumb = imaging::shot_thumb(doc.flat(), doc.view(), THUMB.0, THUMB.1);
-        self.shots.insert(0, Shot { doc, thumb: thumb.clone(), at: chrono::Local::now().format("%H:%M").to_string(), saved: false });
+        self.last_id += 1;
+        let at = chrono::Local::now().format("%H:%M").to_string();
+        self.shots.insert(0, Shot { id: self.last_id, doc, thumb: thumb.clone(), at, saved: false });
         for s in self.shots.drain(KEEP.min(self.shots.len())..) {
             self.old.extend(s.thumb);
         }
@@ -177,11 +197,60 @@ impl CaptureView {
         cx.notify();
     }
 
-    /// 保存し終えた印を付ける。
-    pub(crate) fn mark_saved(&mut self, cx: &mut Context<Self>) {
-        if let Some(s) = self.shots.get_mut(self.cur) {
+    /// いま開いている 1 枚の番号。
+    pub(crate) fn open_id(&self) -> Option<u64> {
+        self.shots.get(self.cur).map(|s| s.id)
+    }
+
+    /// 保存し終えた印を付ける（保存している間に、ほかの 1 枚を開いたり消したりしても取り違えない）。
+    pub(crate) fn mark_saved(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(s) = self.shots.iter_mut().chain(&mut self.removed).find(|s| s.id == id) {
             s.saved = true;
         }
+        cx.notify();
+    }
+
+    /// 並びから消す（保存したファイルは残る）。`forget` するまでは `restore` で戻せる。
+    pub(crate) fn remove(&mut self, ids: &[u64], cx: &mut Context<Self>) {
+        let open = self.open_id();
+        if open.is_some_and(|id| ids.contains(&id)) {
+            self.reset(cx);
+            self.was_open = self.was_open.or(open);
+        }
+        // 開いている 1 枚は開いたまま。消したなら、その場所に来る隣を開く
+        let before = self.shots[..self.cur.min(self.shots.len())].iter().filter(|s| !ids.contains(&s.id)).count();
+        let (out, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shots).into_iter().partition(|s| ids.contains(&s.id));
+        self.shots = keep;
+        self.cur = before.min(self.shots.len().saturating_sub(1));
+        self.shown_for = None;
+        if !out.is_empty() {
+            self.removed.extend(out);
+            cx.emit(Event::Removed(self.removed.len()));
+        }
+        cx.notify();
+    }
+
+    /// 並びをすべて消す。
+    pub(crate) fn remove_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.shots.iter().map(|s| s.id).collect();
+        self.remove(&ids, cx);
+    }
+
+    /// 消した物を、撮った順の元の場所へ戻す（開いていた 1 枚を消していたら、それを開く）。
+    /// 消した後に撮り足していても落とさず全部戻す（KEEP を超えた分は、次に撮ったときに古い物から外れる）。
+    pub(crate) fn restore(&mut self, cx: &mut Context<Self>) {
+        self.reset(cx);
+        let open = self.was_open.take().or(self.open_id());
+        self.shots.append(&mut self.removed);
+        self.shots.sort_by_key(|s| std::cmp::Reverse(s.id));
+        self.cur = self.shots.iter().position(|s| Some(s.id) == open).unwrap_or(0);
+        cx.notify();
+    }
+
+    /// 消した物を手放す（もう戻せない）。
+    pub(crate) fn forget(&mut self, cx: &mut Context<Self>) {
+        self.was_open = None;
+        self.old.extend(self.removed.drain(..).filter_map(|s| s.thumb));
         cx.notify();
     }
 
@@ -401,11 +470,18 @@ impl CaptureView {
 
     // ------------------------------------------------------------ 描く
 
-    /// 画面に出す絵を、いまの大きさに合わせて作り直す（同じなら何もしない）。使わなくなった絵は手放す。
-    fn ensure_shown(&mut self, w: u32, h: u32, window: &mut Window) {
+    /// 使わなくなった絵を手放す（ホームで消しても残らないよう、どの画面でも描く前に呼ぶ）。
+    pub(crate) fn sweep(&mut self, window: &mut Window) {
+        if self.shots.is_empty() {
+            self.old.extend(self.shown.take());
+        }
         for i in self.old.drain(..) {
             let _ = window.drop_image(i);
         }
+    }
+
+    /// 画面に出す絵を、いまの大きさに合わせて作り直す（同じなら何もしない）。
+    fn ensure_shown(&mut self, w: u32, h: u32, window: &mut Window) {
         let Some(doc) = self.doc() else { return };
         let key = (self.cur, doc.view(), w, h);
         if self.shown_for == Some(key) {
@@ -541,7 +617,7 @@ impl CaptureView {
                     .items_center()
                     .gap(u(9.))
                     .px(u(10.))
-                    .h(u(35.))
+                    .h(u(33.))
                     .rounded(u(8.))
                     .border_1()
                     .border_color(if on { rgb(pal::ACCENT).into() } else { gpui::transparent_black() })
@@ -616,7 +692,13 @@ impl CaptureView {
             .when(t == Tool::Stamp, |d| d.child(div().flex().gap(u(4.)).children(stamps.take(9))))
             .when(t.has_color(), |d| d.child(div().flex().items_center().gap(u(1.)).children(colors)))
             .when(t.has_size(), |d| d.child(sizes))
-            .child(div().flex_1().min_w_0().text_size(u(fs::SM)).text_color(rgb(pal::MUTED)).child(t.guide()))
+            // コピー・保存の知らせは、押したボタンのすぐ下のここに、使い方と入れ替えて出す（書き込んでいる画像に重ねない）
+            .child(match self.said.clone() {
+                Some(text) => {
+                    div().flex().flex_1().min_w_0().justify_end().child(toast_box(false).child(div().min_w_0().truncate().child(text)))
+                }
+                None => div().flex_1().min_w_0().text_size(u(fs::SM)).text_color(rgb(pal::MUTED)).child(t.guide()),
+            })
     }
 
     /// 画像と、その上の途中の物。
@@ -711,37 +793,85 @@ impl CaptureView {
         )
     }
 
-    /// 下の帯: 撮った物の並び（新しい順。押すと開く）。
-    fn strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// 下の帯: 撮った物の並び（新しい順。押すと開く）と、右端に説明・まとめて消すボタン。
+    /// 消した知らせ（said）は、出ている間だけ説明と入れ替える（画像にも並びにも重ねず、並びの幅も取らない）。
+    pub(crate) fn strip(&self, view: &Entity<Self>, said: Option<AnyElement>) -> impl IntoElement {
+        let about = || {
+            let keep = div().flex().items_center().gap(u(3.)).child("残す物は PNG保存").child(icon(Ic::Check, 12.0, pal::GOOD));
+            hint("アプリを終えると消えます").child(keep).into_any_element()
+        };
         div()
-            .id("shotStrip")
             .flex()
             .flex_none()
             .items_center()
-            .gap(u(8.))
-            .px(u(16.))
-            .py(u(8.))
+            .gap(u(10.))
+            .h(u(STRIP))
+            .px(u(12.))
             .border_t_1()
             .border_color(rgb(pal::LINE))
             .bg(rgb(pal::CHIP))
-            .overflow_x_scroll()
-            .child(div().flex_none().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child("撮った画像"))
-            .children(
-                (0..self.shots.len())
-                    .map(|i| self.thumb_tile(i, (92.0, 54.0), i == self.cur).on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)))),
+            .child(hint("撮った画像").flex_none().child(div().child(format!("{} 枚", self.shots.len()))))
+            .child(div().id("shotStrip").flex().flex_1().min_w_0().items_center().gap(u(6.)).overflow_x_scroll().children(
+                (0..self.shots.len()).map(|i| {
+                    let v = view.clone();
+                    self.thumb_tile(view, i, (92.0, 50.0), i == self.cur).on_click(move |_, _, cx| v.update(cx, |v, cx| v.open(i, cx)))
+                }),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .items_end()
+                    .gap(u(9.)) // 「元に戻す」と「すべて消す」を押し間違えないだけ離す
+                    .child(said.unwrap_or_else(about))
+                    .children(self.clear_button(view)),
             )
-            .child(hint("アプリを終えると消えます。残す物は PNG保存"))
     }
 
-    /// 撮った 1 枚の見本の札（押したときの動きは呼ぶ側が付ける）。
-    pub(crate) fn thumb_tile(&self, i: usize, (w, h): (f32, f32), on: bool) -> gpui::Stateful<gpui::Div> {
-        let s = &self.shots[i];
+    /// まとめて消すボタン（2 枚から。消える枚数を言う: ホームには並びきらない物もあるため）。
+    pub(crate) fn clear_button(&self, view: &Entity<Self>) -> Option<impl IntoElement> {
+        let (view, n) = (view.clone(), self.shots.len());
+        (n > 1).then(|| {
+            btn_small(
+                "btnShotClear",
+                div().flex().items_center().gap(u(5.)).child(icon(Ic::Trash, 14.0, pal::MUTED)).child(format!("{n} 枚をすべて消す")),
+            )
+            .flex_none()
+            .tooltip(tip("撮った画像をすべて消す（保存したファイルは残ります）"))
+            .on_click(move |_, _, cx| view.update(cx, |v, cx| v.remove_all(cx)))
+        })
+    }
+
+    /// 撮った 1 枚の札: 見本と、その下に撮った時刻・保存済みか・消すボタン（札を押したときの動きは呼ぶ側が付ける）。
+    pub(crate) fn thumb_tile(&self, view: &Entity<Self>, i: usize, (w, h): (f32, f32), on: bool) -> gpui::Stateful<gpui::Div> {
+        let (s, view) = (&self.shots[i], view.clone());
+        let (id, wide) = (s.id, w > 150.0);
+        let remove = div()
+            .id(format!("shot-x-{i}"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(u(32.))
+            .h_full()
+            .hover(|st| st.bg(rgb(pal::ACCENT_SOFT)))
+            .tooltip(tip(if s.saved {
+                "この画像を消す（保存したファイルは残ります）"
+            } else {
+                "この画像を消す"
+            }))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation(); // 札（開く）まで届かせない
+                view.update(cx, |v, cx| v.remove(&[id], cx))
+            })
+            .child(icon(Ic::Trash, 15.0, pal::MUTED));
         div()
             .id(format!("shot-{i}"))
-            .relative()
+            .flex()
+            .flex_col()
             .flex_none()
             .w(u(w))
-            .h(u(h))
             .rounded(u(7.))
             .border_2()
             .border_color(rgb(if on { pal::ACCENT } else { pal::CHIP_LINE }))
@@ -749,8 +879,28 @@ impl CaptureView {
             .overflow_hidden()
             .cursor_pointer()
             .hover(|st| st.border_color(rgb(if on { pal::ACCENT } else { pal::MUTED })))
-            .tooltip(tip(format!("{} に撮った画像{}", s.at, if s.saved { "（保存済み）" } else { "" })))
-            .when_some(s.thumb.clone(), |d, im| d.child(img(im).size_full().rounded(u(5.)).object_fit(ObjectFit::Contain)))
+            .child(
+                // 絵は枠の丸みでは切れないので、上の角を絵の側でも丸める
+                div()
+                    .h(u(h))
+                    .overflow_hidden()
+                    .when_some(s.thumb.clone(), |d, im| d.child(img(im).size_full().rounded_t(u(5.)).object_fit(ObjectFit::Contain))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(4.))
+                    .h(u(TILE_FOOT))
+                    .pl(u(6.))
+                    .border_t_1()
+                    .border_color(rgb(pal::LINE))
+                    .child(hint(s.at.clone()))
+                    .child(div().id(format!("shot-kept-{i}")).flex().flex_1().min_w_0().items_center().gap(u(3.)).when(s.saved, |d| {
+                        d.tooltip(tip("保存済み")).child(icon(Ic::Check, 13.0, pal::GOOD)).when(wide, |d| d.child(hint("保存済み")))
+                    }))
+                    .child(remove),
+            )
     }
 
     /// まだ何も撮っていないときの画面。
@@ -790,8 +940,8 @@ impl Render for CaptureView {
         let zoom = f32::from(u(1.0));
         let vs = window.viewport_size();
         let (w, h) = (f32::from(vs.width) / zoom, f32::from(vs.height) / zoom);
-        // 道具の列（124）と余白・見出しの帯と上の帯と決め事と下の帯（およそ 250）を除いた所
-        let paper = self.paper((w - 124.0 - 40.0, (h - 262.0).max(120.0)), window, cx);
+        // 道具の列（124）と余白・見出しの帯と上の帯と決め事（およそ 190）と下の帯を除いた所
+        let paper = self.paper((w - 124.0 - 40.0, (h - 192.0 - STRIP).max(120.0)), window, cx);
         root.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.up(ev, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.up(ev, cx)))
@@ -807,6 +957,127 @@ impl Render for CaptureView {
                         .child(div().flex().flex_1().min_h_0().items_center().justify_center().overflow_hidden().children(paper)),
                 ),
             )
-            .child(self.strip(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::shell::{MainView, Page};
+    use gpui::{Context, HeadlessAppContext};
+    use std::time::Duration;
+
+    fn open() -> HeadlessAppContext {
+        crate::demo::headless(1280., 720.).0
+    }
+
+    fn on<R>(cx: &mut HeadlessAppContext, f: impl FnOnce(&mut MainView, &mut Context<MainView>) -> R) -> R {
+        let out = cx.update(|cx| crate::on_main(cx, f)).expect("画面がありません");
+        cx.run_until_parked();
+        out
+    }
+
+    /// 並んでいる番号・開いている番号・保存済みの番号。
+    fn state(cx: &mut HeadlessAppContext) -> (Vec<u64>, Option<u64>, Vec<u64>) {
+        on(cx, |me, cx| {
+            let v = me.capture.read(cx);
+            (v.shots.iter().map(|s| s.id).collect(), v.open_id(), v.shots.iter().filter(|s| s.saved).map(|s| s.id).collect())
+        })
+    }
+
+    fn take(cx: &mut HeadlessAppContext, n: usize) {
+        for _ in 0..n {
+            on(cx, |me, cx| {
+                me.take_shot(tiny_skia::Pixmap::new(40, 30).unwrap(), 1.0, true, cx);
+            });
+        }
+    }
+
+    fn remove(cx: &mut HeadlessAppContext, ids: &'static [u64]) {
+        on(cx, move |me, cx| me.capture.update(cx, |v, cx| v.remove(ids, cx)));
+    }
+
+    /// 消す・続けて消す・元に戻す: 開いている 1 枚を取り違えず、並びは撮った順に戻る。
+    #[test]
+    fn removed_shots_come_back_where_they_were() {
+        let mut cx = open();
+        take(&mut cx, 5);
+        on(&mut cx, |me, cx| me.capture.update(cx, |v, cx| v.open(2, cx)));
+        assert_eq!(state(&mut cx), (vec![5, 4, 3, 2, 1], Some(3), vec![]));
+        remove(&mut cx, &[5]);
+        assert_eq!(state(&mut cx), (vec![4, 3, 2, 1], Some(3), vec![]), "ほかを消しても、開いている 1 枚は開いたまま");
+        remove(&mut cx, &[3]);
+        assert_eq!(state(&mut cx), (vec![4, 2, 1], Some(2), vec![]), "開いている物を消すと、隣を開く");
+        // 後から届いた知らせ（コピーし終えた）で、元に戻す道が消えない
+        on(&mut cx, |me, cx| me.say("コピーしました", false, cx));
+        assert!(on(&mut cx, |me, _| me.toasts.iter().flatten().any(|t| t.undo.is_some())));
+        on(&mut cx, |me, cx| me.undo_last(cx));
+        assert_eq!(state(&mut cx), (vec![5, 4, 3, 2, 1], Some(3), vec![]), "続けて消した分もまとめて戻り、開いていた物を開く");
+        on(&mut cx, |me, cx| me.capture.update(cx, |v, cx| v.remove_all(cx)));
+        assert_eq!(state(&mut cx), (vec![], None, vec![]));
+        on(&mut cx, |me, cx| me.undo_last(cx));
+        assert_eq!(state(&mut cx).0, [5, 4, 3, 2, 1]);
+    }
+
+    /// 「元に戻す」が消えたら、消した画像を手放す（見せたくない物を持ち続けない）。
+    #[test]
+    fn removed_shots_are_let_go_with_the_toast() {
+        let mut cx = open();
+        take(&mut cx, 3);
+        remove(&mut cx, &[2]);
+        cx.advance_clock(Duration::from_secs(9));
+        cx.run_until_parked();
+        assert!(on(&mut cx, |me, cx| me.capture.read(cx).removed.is_empty()));
+        on(&mut cx, |me, cx| me.undo_last(cx));
+        assert_eq!(state(&mut cx).0, [3, 1]);
+    }
+
+    /// 保存している間にその 1 枚を消しても、残った物に「保存済み」を付けない。
+    #[test]
+    fn saved_is_marked_on_the_shot_that_was_saved() {
+        let mut cx = open();
+        take(&mut cx, 2);
+        cx.update(|cx| {
+            crate::on_main(cx, |me, cx| {
+                me.save_shot(cx);
+                me.capture.update(cx, |v, cx| v.remove(&[2], cx));
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(state(&mut cx), (vec![1], Some(1), vec![]));
+        on(&mut cx, |me, cx| me.undo_last(cx));
+        assert_eq!(state(&mut cx), (vec![2, 1], Some(2), vec![2]));
+    }
+
+    /// 本物のクリックで: ごみ箱を押すと 1 枚だけ消え、その下の札（押すと開く）には届かない。
+    #[test]
+    fn the_bin_removes_without_opening() {
+        let (mut cx, win) = crate::demo::headless(1280., 720.);
+        take(&mut cx, 5);
+        let page = |cx: &mut HeadlessAppContext| on(cx, |me, cx| (me.page, me.shot_count(cx)));
+        // 置き場の細かい寸法に依らないよう、ホームの並びの右下を下から細かく押していき、消えた所で見る
+        let hit = (0..40).find_map(|i| {
+            on(&mut cx, |me, cx| {
+                me.page = Page::Home;
+                cx.notify();
+            });
+            let position = gpui::point(gpui::px(492.), gpui::px(700. - i as f32 * 5.0));
+            for down in [true, false] {
+                cx.update_window(win, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let button = gpui::MouseButton::Left;
+                    let ev = if down {
+                        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button, position, click_count: 1, ..Default::default() })
+                    } else {
+                        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button, position, click_count: 1, ..Default::default() })
+                    };
+                    window.dispatch_event(ev, cx);
+                })
+                .expect("窓がありません");
+                cx.run_until_parked();
+            }
+            let now = page(&mut cx);
+            (now != (Page::Home, 5)).then_some(now)
+        });
+        assert_eq!(hit, Some((Page::Home, 4)));
     }
 }

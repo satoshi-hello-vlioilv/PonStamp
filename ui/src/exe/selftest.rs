@@ -199,7 +199,18 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
         cx.update(|cx| crate::snap::type_on_veil("f", cx));
         let shots = wait_shots(cx, 3).await;
         run.check("Windows のキーから撮れる", shots == 3, format!("{shots} 枚"));
-        // 5d. 管理の画面: 3 つの面を順に描き、置き場に届くなら、画面と同じ口で中身を読める
+        // 5d. 並びから 1 枚を消し、元に戻す
+        cx.update(|cx| on_main(cx, |me, cx| me.remove_open_shot(cx)));
+        let (text, _) = wait_toast(cx, |t| t.contains("消しました")).await;
+        let less = wait_shots(cx, 2).await;
+        cx.update(|cx| on_main(cx, |me, cx| me.undo_last(cx)));
+        let back = wait_shots(cx, 3).await;
+        run.check(
+            "撮った画像を 1 枚だけ消せて、元に戻せる",
+            text.contains("1 枚消しました") && (less, back) == (2, 3),
+            format!("{less} 枚 → {back} 枚"),
+        );
+        // 5e. 管理の画面: 3 つの面を順に描き、置き場に届くなら、画面と同じ口で中身を読める
         for tab in [Tab::Release, Tab::Fleet, Tab::Access] {
             cx.update(|cx| {
                 let main = cx.windows().into_iter().next();

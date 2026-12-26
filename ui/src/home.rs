@@ -5,7 +5,7 @@ use crate::capture::take_icon;
 use crate::icons::{icon, Ic};
 use crate::shell::{MainView, Page};
 use crate::theme::{fs, pal, u};
-use crate::widgets::{btn_primary, hint, keycap, tip};
+use crate::widgets::{btn_primary, btn_small, hint, keycap, tip};
 use gpui::prelude::*;
 use gpui::{div, img, rgb, Context, Div, FontWeight, IntoElement, ObjectFit, Stateful, Window};
 
@@ -68,7 +68,7 @@ impl MainView {
         let stamps = self.stamp_tiles(4, tile, cx);
         let stamp =
             panel().flex_1().min_w_0().gap(u(16.)).child(self.stamp_head()).child(div().flex_1().child(stamps)).child(self.stamp_row(cx));
-        let recent = self.recent(5, shot, cx);
+        let recent = self.recent(w.min(room) - 102.0, shot, cx); // 外と面の余白・線を除いた幅
         div().id("home").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().child(
             // 上下は中央（下の余白を厚くして、目が先に行く上寄りに置く）
             div()
@@ -173,35 +173,53 @@ impl MainView {
         .on_click(cx.listener(|this, _, window, cx| this.go(Page::Stamp, window, cx)))
     }
 
-    /// 最近撮った画像（押すと書き込みの画面で開く）。まだ無ければ、ここに並ぶことを言う。
-    fn recent(&mut self, n: usize, size: (f32, f32), cx: &mut Context<Self>) -> Div {
+    /// 撮った画像（押すと書き込みの画面で開く）。width に入る分だけ並べ、残りの枚数を言う。まだ無ければ、ここに並ぶことを言う。
+    fn recent(&mut self, width: f32, (w, h): (f32, f32), cx: &mut Context<Self>) -> Div {
+        const GAP: f32 = 12.0;
+        let said = self.shot_toast(cx);
         let view = self.capture.read(cx);
-        let tiles: Vec<_> = (0..view.shots.len().min(n)).map(|i| view.thumb_tile(i, size, false)).collect();
-        let row = if tiles.is_empty() {
-            div().flex().child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .h(u(56.))
-                    .rounded(u(9.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(rgb(pal::CHIP_LINE))
-                    .text_size(u(fs::SM))
-                    .text_color(rgb(pal::MUTED))
-                    .child("撮るとここに並びます"),
-            )
+        let all = view.shots.len();
+        let n = all.min(((width + GAP) / (w + GAP)) as usize).clamp(all.min(1), 5);
+        let tiles: Vec<_> = (0..n).map(|i| view.thumb_tile(&self.capture, i, (w, h), false)).collect();
+        let clear = view.clear_button(&self.capture);
+        let title =
+            if all == 0 { "撮った画像".into() } else { format!("撮った画像 {all} 枚（押すと続きを書き込む）") };
+        let more = (all > n).then(|| {
+            btn_small("homeMore", format!("ほか {} 枚を見る", all - n))
+                .on_click(cx.listener(|this, _, window, cx| this.go(Page::Capture, window, cx)))
+        });
+        // 高さを決めておく（知らせが出入りしても、下の札が動いて押し間違えないように）
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(u(8.))
+            .h(u(40.))
+            .mt(u(-10.))
+            .child(hint(title).flex_1())
+            .children(said)
+            .children(more)
+            .children(clear);
+        let row = if all == 0 {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(u(56.))
+                .rounded(u(9.))
+                .border_1()
+                .border_dashed()
+                .border_color(rgb(pal::CHIP_LINE))
+                .text_size(u(fs::SM))
+                .text_color(rgb(pal::MUTED))
+                .child("撮るとここに並びます")
         } else {
-            // 入りきらない分は 2 段目に回さず隠す（続きは画面キャプチャの下の並びにある）
-            div().flex().flex_wrap().h(u(size.1)).overflow_hidden().gap(u(12.)).children(
+            div().flex().gap(u(GAP)).children(
                 tiles
                     .into_iter()
                     .enumerate()
                     .map(|(i, t)| t.on_click(cx.listener(move |this, _, window, cx| this.open_shot(i, window, cx)))),
             )
         };
-        div().flex().flex_col().gap(u(10.)).child(hint("撮った画像（押すと続きを書き込む）")).child(row)
+        div().flex().flex_col().gap(u(6.)).child(head).child(row)
     }
 }
