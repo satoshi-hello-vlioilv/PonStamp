@@ -40,64 +40,20 @@ pub fn set(name: &str, on: bool, exe: &Path) -> Result<(), String> {
 
 #[cfg(windows)]
 mod imp {
-    use crate::winctl::{from_wide, put_text};
-    use windows::core::{HSTRING, PCWSTR};
-    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE,
-        REG_SAM_FLAGS,
-    };
+    use crate::reg;
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    fn open(access: REG_SAM_FLAGS) -> Result<HKEY, String> {
-        let mut key = HKEY::default();
-        let r = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(RUN), None, access, &mut key) };
-        if r.is_err() {
-            return Err(format!("起動時の設定（レジストリ）を開けません: {}", r.to_hresult().message()));
-        }
-        Ok(key)
-    }
-
     pub fn read(name: &str) -> Option<String> {
-        let key = open(KEY_QUERY_VALUE).ok()?;
-        let n = HSTRING::from(name);
-        let mut size = 0u32;
-        let out = unsafe {
-            let r = RegQueryValueExW(key, PCWSTR(n.as_ptr()), None, None, None, Some(&mut size));
-            if r.is_err() || size == 0 {
-                None
-            } else {
-                let mut buf = vec![0u16; (size as usize).div_ceil(2)];
-                let r = RegQueryValueExW(key, PCWSTR(n.as_ptr()), None, None, Some(buf.as_mut_ptr().cast()), Some(&mut size));
-                r.is_ok().then(|| from_wide(&buf))
-            }
-        };
-        unsafe {
-            let _ = RegCloseKey(key);
-        }
-        out
+        reg::read(RUN, name)
     }
 
     pub fn write(name: &str, command: &str) -> Result<(), String> {
-        let key = open(KEY_SET_VALUE)?;
-        let r = put_text(key, name, command);
-        unsafe {
-            let _ = RegCloseKey(key);
-        }
-        r.map_err(|e| format!("起動時の設定（レジストリ）を書けません: {e}"))
+        reg::put(RUN, &[(name, command)])
     }
 
     pub fn remove(name: &str) -> Result<(), String> {
-        let key = open(KEY_SET_VALUE)?;
-        let r = unsafe { RegDeleteValueW(key, &HSTRING::from(name)) };
-        unsafe {
-            let _ = RegCloseKey(key);
-        }
-        if r.is_err() && r != ERROR_FILE_NOT_FOUND {
-            return Err(format!("起動時の設定（レジストリ）を外せません: {}", r.to_hresult().message()));
-        }
-        Ok(())
+        reg::remove(RUN, name)
     }
 }
 

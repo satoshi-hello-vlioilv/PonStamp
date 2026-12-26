@@ -4,7 +4,7 @@
 use crate::api::{strings, Folder};
 use crate::shell::{Dialog, MainView};
 use crate::theme::{fs, mono_font, pal, u};
-use crate::widgets::{btn_primary_small, btn_quiet, btn_small, hint, keycap, tip};
+use crate::widgets::{btn_primary_small, btn_quiet, btn_small, hint, keycap, switch, tip};
 use gpui::prelude::*;
 use gpui::{div, rgb, AnyElement, Context, Entity, FontWeight, IntoElement, KeyDownEvent, PathPromptOptions, Window};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -245,6 +245,7 @@ impl MainView {
             vec![hint("ほかのアプリを使っている間も効きます（通知領域に常駐している間）。押して、使いたいキーを打つと変わります。")
                 .into_any_element()],
         ));
+        rows.extend(self.snip_key_row(cx));
         rows.push(self.folder_row("保存先", Folder::Capture, cx));
         sec("画面キャプチャ", rows)
     }
@@ -294,6 +295,89 @@ impl MainView {
         row(a.label, lines)
     }
 
+    /// Windows の画面キャプチャのキーで、このアプリを開くか（Windows だけ）。
+    fn snip_key_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let k = &self.st["snipKey"];
+        let (can, on, chosen) = (k["can"] == true, k["on"] == true, k["chosen"] == true);
+        if !can {
+            return None;
+        }
+        let knob = switch("setSnipKey", on, true).on_click(cx.listener(move |this, _, _, cx| this.set_snip_key(!on, cx)));
+        let below = match (on, chosen) {
+            (false, _) => hint("いまは Snipping Tool が開きます。入れると PonStamp が開きます（1 回だけ、Windows の設定で選びます）。")
+                .into_any_element(),
+            (true, false) => self.snip_key_todo(cx),
+            (true, true) => line(vec![
+                div().text_size(u(fs::SM)).text_color(rgb(pal::GOOD)).child("✓ PonStamp が開きます").into_any_element(),
+                hint("切ると、Snipping Tool に戻ります。").into_any_element(),
+            ]),
+        };
+        let what = div().text_size(u(fs::SM)).child("でも、範囲・窓を選んで撮る");
+        Some(row(
+            "Windows のキー",
+            vec![line(vec![knob.into_any_element(), keycap("Shift+Windows+S").into_any_element(), what.into_any_element()]), below],
+        ))
+    }
+
+    /// 入れたが、Windows がまだこのアプリを開かないとき: あとすること。
+    fn snip_key_todo(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(u(10.))
+            .px(u(12.))
+            .py(u(8.))
+            .rounded(u(8.))
+            .border_1()
+            .border_color(rgb(pal::FOCUS))
+            .text_size(u(fs::SM))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(u(2.))
+                    .child("あと 1 つ: 一覧の「MS-SCREENCLIP」で PonStamp を選ぶ")
+                    .child(hint("それまでは Snipping Tool が開きます")),
+            )
+            .child(btn_small("btnSnipChoose", "Windows の設定を開く").on_click(cx.listener(|this, _, _, cx| this.set_snip_key(true, cx))))
+            .into_any_element()
+    }
+
+    fn set_snip_key(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.act(
+            cx,
+            move |b| b.set_snip_key(on),
+            move |me, r, cx| {
+                me.st["snipKey"] = r;
+                me.say(
+                    if on {
+                        "Windows の設定を開きました。続きはそちらで"
+                    } else {
+                        "外しました。次に押してどれで開くか尋ねられたら、Snipping Tool を選んでください"
+                    },
+                    false,
+                    cx,
+                );
+            },
+        );
+    }
+
+    /// Windows の設定で選んで戻ってきたら、様子を読み直す。
+    pub(crate) fn recheck_snip_key(&mut self, cx: &mut Context<Self>) {
+        if self.st["snipKey"]["on"] == true {
+            self.act(
+                cx,
+                |b| b.snip_key(),
+                |me, r, cx| {
+                    me.st["snipKey"] = r;
+                    cx.notify();
+                },
+            );
+        }
+    }
+
     // ---------- 電子印
     fn set_output(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let dpi = self.s.dpi;
@@ -338,30 +422,18 @@ impl MainView {
         let (on, can) = (a["on"] == true, a["can"] == true);
         let links = self.st["shortcut"]["links"].as_array().map_or(0, Vec::len);
         let installed = self.st["info"]["installed"] == true;
-        let knob = div()
-            .id("setAutostart")
-            .flex()
-            .items_center()
-            .w(u(38.))
-            .h(u(22.))
-            .p(u(2.))
-            .rounded_full()
-            .bg(rgb(if on { pal::ACCENT } else { pal::CHIP_LINE }))
-            .when(on, |d| d.justify_end())
-            .when(!can, |d| d.opacity(0.4))
-            .when(can, |d| {
-                d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                    this.act(
-                        cx,
-                        move |b| b.set_autostart(!on),
-                        move |me, r, cx| {
-                            me.st["autostart"] = r;
-                            me.say(if on { "常駐をやめました" } else { "Windows 起動時に常駐します" }, false, cx);
-                        },
-                    )
-                }))
-            })
-            .child(div().size(u(18.)).rounded_full().bg(rgb(pal::ON_FILL)));
+        let knob = switch("setAutostart", on, can).when(can, |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                this.act(
+                    cx,
+                    move |b| b.set_autostart(!on),
+                    move |me, r, cx| {
+                        me.st["autostart"] = r;
+                        me.say(if on { "常駐をやめました" } else { "Windows 起動時に常駐します" }, false, cx);
+                    },
+                )
+            }))
+        });
         sec(
             "起動",
             vec![

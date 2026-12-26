@@ -113,6 +113,24 @@ pub fn group(title: impl Into<SharedString>) -> Div {
         .child(div().flex_1().h(px(1.)).bg(rgb(pal::LINE)))
 }
 
+/// 入れる・切るのつまみ（押したときの動きは呼ぶ側が足す。can でなければ薄く出す）。
+pub fn switch(id: impl Into<ElementId>, on: bool, can: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(u(38.))
+        .h(u(22.))
+        .p(u(2.))
+        .rounded_full()
+        .bg(rgb(if on { pal::ACCENT } else { pal::CHIP_LINE }))
+        .when(on, |d| d.justify_end())
+        .when(!can, |d| d.opacity(0.4))
+        .when(can, |d| d.cursor_pointer())
+        .child(div().size(u(18.)).rounded_full().bg(rgb(pal::ON_FILL)))
+}
+
 /// 欄の名前（小さな灰色の字）。
 pub fn label(text: impl Into<SharedString>) -> Div {
     hint(text)

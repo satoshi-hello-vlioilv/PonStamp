@@ -30,6 +30,7 @@ impl Demo {
             "updateSourceUsed": "\\\\fs01\\共有\\Releases",
             "releaseFolder": "", "versionsFolder": "",
             "autostart": {"on": true, "can": true},
+            "snipKey": {"can": true, "on": false, "chosen": false},
             "info": {"shell": "gpui", "name": "PonStamp", "version": version, "installed": true, "root": "C:\\Users\\yamada\\AppData\\Local\\PonStamp"},
             "shortcut": {"ask": false, "links": ["C:\\Users\\yamada\\Desktop\\PonStamp.lnk", "C:\\Users\\yamada\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\PonStamp.lnk"]},
             "update": {"state": "latest", "current": version, "checkedAt": "2026-10-27 09:30"},
@@ -110,6 +111,14 @@ impl Backend for Demo {
     }
     fn pause_hotkeys(&self, _pause: bool) -> Res<()> {
         Ok(())
+    }
+    fn snip_key(&self) -> Res<Value> {
+        Ok(self.state.lock().unwrap()["snipKey"].clone())
+    }
+    fn set_snip_key(&self, on: bool) -> Res<Value> {
+        let mut s = self.state.lock().unwrap();
+        s["snipKey"] = json!({"can": true, "on": on, "chosen": false});
+        Ok(s["snipKey"].clone())
     }
     fn set_autostart(&self, on: bool) -> Res<Value> {
         let mut s = self.state.lock().unwrap();

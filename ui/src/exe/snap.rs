@@ -45,8 +45,7 @@ pub fn begin(take: Take, wait: u64, inside: bool) {
     });
 }
 
-/// いますぐ写して、窓の糸へ渡す（どこでも効くキーから。開いているメニューや知らせも写る）。
-#[cfg_attr(not(windows), allow(dead_code))] // ほかの OS では、どこでも効くキーが無い
+/// いますぐ写して、窓の糸へ渡す（どこでも効くキー・Windows のキーから。開いているメニューや知らせも写る）。
 pub fn grab_now(take: Take) {
     if !BUSY.swap(true, Ordering::SeqCst) {
         send(Cmd::Grabbed { take, inside: false, screens: screen::grab() });

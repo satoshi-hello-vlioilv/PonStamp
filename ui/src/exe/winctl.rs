@@ -1,5 +1,5 @@
 //! 窓を出す・隠す（通知領域に常駐するとき、窓は閉じずに隠す）。Windows は窓の持ち手（HWND）を直に操る。ほかの OS は最小化で代える。
-//! Windows の文字の並び（UTF-16）とレジストリの値の、ほかの部品と共通の小さな扱いもここに置く。
+//! Windows の文字の並び（UTF-16）を読む、ほかの部品と共通の小さな扱いもここに置く。
 
 use gpui::Window;
 
@@ -18,6 +18,15 @@ pub fn cover(window: &mut Window, to: ps_core::shot::Area) {
     let _ = (window, to);
 }
 
+/// いま前に出る権利を、動いている窓に譲る（2 つ目の窓が頼むとき。譲らないと、撮る所を選ぶ幕がキーを受け取れない）。
+pub fn let_front() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
 /// 窓を隠す。
 pub fn hide(window: &mut Window) {
     #[cfg(windows)]
@@ -27,16 +36,14 @@ pub fn hide(window: &mut Window) {
 }
 
 #[cfg(windows)]
-pub use imp::{from_wide, put_text};
+pub use imp::from_wide;
 
 #[cfg(windows)]
 mod imp {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::core::HSTRING;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::ClientToScreen;
-    use windows::Win32::System::Registry::{RegSetValueExW, HKEY, REG_SZ};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClientRect, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
     };
@@ -44,13 +51,6 @@ mod imp {
     /// Windows が埋めた字の並び（0 で終わる UTF-16）を文字列に。
     pub fn from_wide(buf: &[u16]) -> String {
         String::from_utf16_lossy(buf.split(|&c| c == 0).next().unwrap_or(&[]))
-    }
-
-    /// 開いてあるレジストリのキーに文字列の値を書く（name が空なら既定の値）。失敗は Windows の説明の文。
-    pub fn put_text(key: HKEY, name: &str, value: &str) -> Result<(), String> {
-        let bytes: Vec<u8> = value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
-        let r = unsafe { RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(&bytes)) };
-        r.ok().map_err(|e| e.message())
     }
 
     fn hwnd(window: &gpui::Window) -> Option<HWND> {

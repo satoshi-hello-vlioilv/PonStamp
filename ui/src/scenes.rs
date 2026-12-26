@@ -33,6 +33,8 @@ pub const NAMES: &[&str] = &[
     "large",
     "dark-paper",
     "hotkey",
+    "snipkey-todo",
+    "snipkey-on",
     "large-home",
     "large-capture",
 ];
@@ -121,6 +123,10 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) {
             "hotkey" => {
                 me.open_dialog(Dialog::Settings, window, cx);
                 me.record_hotkey(Some("hotkeyRegion"), cx);
+            }
+            "snipkey-todo" | "snipkey-on" => {
+                me.st["snipKey"] = serde_json::json!({"can": true, "on": true, "chosen": name == "snipkey-on"});
+                me.open_dialog(Dialog::Settings, window, cx);
             }
             "date" => {
                 me.s.kind = Kind::Date;

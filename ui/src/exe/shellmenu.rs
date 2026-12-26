@@ -63,53 +63,27 @@ pub fn remove(app: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 mod imp {
-    use crate::winctl::put_text;
+    use crate::reg;
     use std::path::Path;
-    use windows::core::HSTRING;
-    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyW, RegDeleteTreeW, HKEY, HKEY_CURRENT_USER};
 
     const BASE: &str = r"Software\Classes\Directory\Background\shell";
-
-    fn create(path: &str) -> Result<HKEY, String> {
-        let mut key = HKEY::default();
-        let r = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, &HSTRING::from(path), &mut key) };
-        if r.is_err() {
-            return Err(format!("右クリックのメニュー（レジストリ）を書けません: {}", r.to_hresult().message()));
-        }
-        Ok(key)
-    }
-
-    /// キーを作って値を書き、閉じる（name が空なら既定の値）。
-    fn put(path: &str, values: &[(&str, &str)]) -> Result<(), String> {
-        let key = create(path)?;
-        let r = values.iter().try_for_each(|(n, v)| put_text(key, n, v));
-        unsafe {
-            let _ = RegCloseKey(key);
-        }
-        r.map_err(|e| format!("右クリックのメニュー（レジストリ）を書けません: {e}"))
-    }
 
     /// items: (キー, 見出し, 起動の文)
     pub fn write(app: &str, title: &str, icon: &Path, items: &[(&str, &str, &str)]) -> Result<(), String> {
         let root = format!(r"{BASE}\{app}");
         let icon = icon.display().to_string();
         // SubCommands を空で置くと、下の shell の行が段（入れ子のメニュー）になる
-        put(&root, &[("MUIVerb", title), ("Icon", &icon), ("SubCommands", "")])?;
+        reg::put(&root, &[("MUIVerb", title), ("Icon", &icon), ("SubCommands", "")])?;
         for (key, label, command) in items {
             let item = format!(r"{root}\shell\{key}");
-            put(&item, &[("MUIVerb", label), ("Icon", &icon)])?;
-            put(&format!(r"{item}\command"), &[("", command)])?;
+            reg::put(&item, &[("MUIVerb", label), ("Icon", &icon)])?;
+            reg::put(&format!(r"{item}\command"), &[("", command)])?;
         }
         Ok(())
     }
 
     pub fn remove(app: &str) -> Result<(), String> {
-        let r = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(format!(r"{BASE}\{app}"))) };
-        if r.is_err() && r != ERROR_FILE_NOT_FOUND {
-            return Err(format!("右クリックのメニュー（レジストリ）を外せません: {}", r.to_hresult().message()));
-        }
-        Ok(())
+        reg::remove_tree(&format!(r"{BASE}\{app}"))
     }
 }
 

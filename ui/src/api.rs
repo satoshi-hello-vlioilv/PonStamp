@@ -70,6 +70,10 @@ pub trait Backend: Send + Sync + 'static {
     fn capture(&self, take: Take, delay: u64) -> Res<()>;
     /// ショートカットキーを休ませる（設定で新しい組み合わせを打つ間、押したキーが撮影に取られないように）。
     fn pause_hotkeys(&self, pause: bool) -> Res<()>;
+    /// Windows の画面キャプチャのキー（Shift+Windows+S）の様子: {can, on: 入れたか, chosen: Windows がこのアプリを開くか}。
+    fn snip_key(&self) -> Res<Value>;
+    /// そのキーで開く候補に入れる・外す（入れると、Windows の「既定のアプリ」も開く。入れてあるときに入れると、開くだけ）。→ 様子
+    fn set_snip_key(&self, on: bool) -> Res<Value>;
     fn set_autostart(&self, on: bool) -> Res<Value>;
     fn update_check(&self) -> Res<()>;
     fn update_apply(&self) -> Res<()>;

@@ -2,7 +2,7 @@
 //!
 //! 置き場・保存先に触る重い物（共有・BOX は遅い）は、画面が裏の糸から呼ぶ。失敗は利用者に見せる日本語の文で返す。
 
-use crate::{autostart, clip, lnk, send, snap, Cmd, Ctx};
+use crate::{autostart, clip, lnk, send, snap, snipkey, Cmd, Ctx};
 use ps_core::brand::brand;
 use ps_core::hotkey::ACTIONS;
 use ps_core::{files, install, pngx};
@@ -34,6 +34,7 @@ impl Backend for Real {
         let mut st = ctx.store.load();
         let b = brand();
         st["autostart"] = ctx.autostart_status();
+        st["snipKey"] = snipkey::status(&b.name);
         st["info"] = json!({
             "shell": "gpui", "name": b.name, "version": ctx.version, "installed": ctx.installed, "exe": ctx.me, "root": ctx.paths.root,
             "commit": env!("PONSTAMP_BUILD_COMMIT"), "dev": ctx.dev,
@@ -100,6 +101,24 @@ impl Backend for Real {
     fn pause_hotkeys(&self, pause: bool) -> Res<()> {
         self.ctx.apply_hotkeys(pause);
         Ok(())
+    }
+
+    fn snip_key(&self) -> Res<Value> {
+        Ok(snipkey::status(&brand().name))
+    }
+
+    fn set_snip_key(&self, on: bool) -> Res<Value> {
+        let app = &brand().name;
+        if on {
+            if !self.ctx.installed && !self.ctx.dev {
+                return Err("この PC へ写したアプリで開いたときに設定できます（配られた exe から一度開いてください）".into());
+            }
+            snipkey::add(&self.ctx.snip_entry())?;
+            snipkey::choose(app)?;
+        } else {
+            snipkey::remove(app)?;
+        }
+        Ok(snipkey::status(app))
     }
 
     fn set_autostart(&self, on: bool) -> Res<Value> {

@@ -1,0 +1,150 @@
+{
+  "title": "Shift+Windows+S でも撮れるように切り替える行（設定 → 画面キャプチャ）",
+  "rule": "2026-10-17",
+  "evaluator": "案を作っていない別のエージェント。案ごとの shoot で自分で撮り、画像を直接開いて採点",
+  "rounds": [
+    {
+      "name": "1 回目",
+      "images": "案ごとに settings（切）・snipkey-todo（Windows の設定がまだ）・snipkey-on（使える）を 1728×1152・1536×864・1280×720 で撮影（倍率 125%・代わりの字体）。採点で開いたのは 1728 の 3 場面と 1280 の snipkey-todo。今は 2.1.0 の hotkey-1728",
+      "self_check": "作り手が 1728・1280 で 3 場面を開いて確かめた。初めの撮影で『あと 1 つ』の枠のボタンが右にはみ出していたので、文を短くし、文の側が縮むようにして全案を撮り直した。",
+      "proposals": {
+        "A つまみ 1 つ・下に説明": {
+          "score": {
+            "order": 9,
+            "chunk": 8,
+            "hierarchy": 8,
+            "visual": 7,
+            "steps": 9,
+            "effortless": 7,
+            "intuitive": 9,
+            "form": 9,
+            "place": 8,
+            "layout": 8,
+            "tone": 9
+          },
+          "minus": [],
+          "seen": "常駐の行と同じ「つまみ＋文＋灰の説明」で、見た瞬間に切り替えだと分かる。キーの札も上の 3 行と同じ形。切の説明に「Snipping Tool の代わりに」とあり、今どちらが開くかは説明を読めば分かる。弱い所: snipkey-todo ではつまみが朱で入り切った見た目なのに実際はまだ Snipping Tool が開き、そのことがどこにも書かれていない。snipkey-on は灰の説明だけで、効いていることを示す ✓ が無い。枠の「設定を開く」は設定の窓の中にあり、どの設定か紛らわしい。"
+        },
+        "B キーの欄にそろえる": {
+          "score": {
+            "order": 8,
+            "chunk": 8,
+            "hierarchy": 7,
+            "visual": 8,
+            "steps": 9,
+            "effortless": 7,
+            "intuitive": 6,
+            "form": 7,
+            "place": 6,
+            "layout": 7,
+            "tone": 8
+          },
+          "minus": [],
+          "seen": "上の 3 行と欄・ボタンの縦の線がそろい、右の言葉で状態が分かる。ただし上の欄は押して打つと変わる欄で、直前の説明もそう言うのに、この欄だけは押しても変わらない。切のときも欄にキーが入っていて、もう割り当て済みに見える。「キーを外す」も実際は Snipping Tool に戻す操作で意味が違う。「使う…」は何が起きるか読めない。settings-1728 の状態の文は右端まで残り約 7px で、本物の字体では余裕が無い。"
+        },
+        "C どちらが開くかを選ぶ": {
+          "score": {
+            "order": 9,
+            "chunk": 8,
+            "hierarchy": 8,
+            "visual": 8,
+            "steps": 9,
+            "effortless": 8,
+            "intuitive": 9,
+            "form": 7,
+            "place": 8,
+            "layout": 7,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "hidden_state",
+              "where": "snipkey-todo の全部の大きさ: 「で開くのは PonStamp」が選ばれた見た目だが、実際はまだ Snipping Tool が開く。画面が事実と違うことを言う"
+            }
+          ],
+          "seen": "「このキーで開くのは Snipping Tool／PonStamp」の 2 択で、切と使えるの場面では今どちらが開くかが 5 案でいちばん明快。戻し方も見たまま。弱い所: 同じ窓の解像度の選び方（朱の枠）と違う形の切り替えで、字も部品も周りの行より一回り大きく、行の名前と約 3px ずれる。"
+        },
+        "D 手順の札": {
+          "score": {
+            "order": 9,
+            "chunk": 8,
+            "hierarchy": 6,
+            "visual": 9,
+            "steps": 8,
+            "effortless": 7,
+            "intuitive": 7,
+            "form": 5,
+            "place": 7,
+            "layout": 6,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "lost",
+              "where": "snipkey-todo の全部の大きさ: 操作が「Windows の設定を開く」だけで、途中でやめて切に戻す操作が無い"
+            }
+          ],
+          "seen": "2 つの手順と ✓ で、あと何をするかは 5 案でいちばん明快。「Windows の設定を開く」も言葉が正確。ただし高さ約 180px で、1 回しか使わない手順が済んだ後も残り、たまにしか触らない行が節でいちばん目立つ。朱の塗りのボタンは設定の窓でここだけ。切の場面では、今は Snipping Tool が開くことが書かれていない。「候補に入れる」は内輪の言葉。"
+        },
+        "E 状態の文とボタン": {
+          "score": {
+            "order": 8,
+            "chunk": 8,
+            "hierarchy": 7,
+            "visual": 7,
+            "steps": 9,
+            "effortless": 8,
+            "intuitive": 8,
+            "form": 8,
+            "place": 7,
+            "layout": 8,
+            "tone": 8
+          },
+          "minus": [],
+          "seen": "ショートカットの行と同じ「状態の文＋ボタン」で場所も取らない。「いまは Snipping Tool が開きます」「✓ PonStamp が開きます」と、今どちらが開くかを言葉で言い切る。弱い所: snipkey-todo で「あと 1 つ」が上下に 2 回並び、肝心の今どちらが開くかが消える。キーが札でなく灰の行の名前になり、目に留まりにくい。PonStamp の何が始まるか（範囲・窓を選んで撮る）が書かれていない。「元に戻す」は何に戻るか分からない。"
+        }
+      },
+      "baseline": {
+        "今（2.1.0）": {
+          "score": {
+            "order": 8,
+            "chunk": 8,
+            "hierarchy": 8,
+            "visual": 5,
+            "steps": 3,
+            "effortless": 3,
+            "intuitive": 4,
+            "form": 9,
+            "place": 8,
+            "layout": 8,
+            "tone": 9
+          },
+          "minus": [],
+          "seen": "この行が無い。見た目はそろっているが、Shift+Windows+S を PonStamp に切り替える方法が無く、使えないことも画面からは分からない。"
+        }
+      }
+    }
+  ],
+  "built": {
+    "name": "作った後（2.1.0）",
+    "images": "settings（切）・snipkey-todo（Windows の設定がまだ）・snipkey-on（使える）を 1728×1152・1536×864・1280×720 で採点者が撮影し、9 枚すべてを開いた（倍率 125%・代わりの字体）",
+    "self_check": "作り手が 1728 の 3 場面と 1280 の snipkey-todo を開いて確かめた。採点の指摘に沿い、いまどちらが開くかを 3 つの状態すべてで言い、使える状態に ✓ を付け、ボタンを『Windows の設定を開く』にした。切れ・はみ出しは無い。",
+    "result": {
+      "score": {
+        "order": 9,
+        "chunk": 8,
+        "hierarchy": 8,
+        "visual": 8,
+        "steps": 9,
+        "effortless": 8,
+        "intuitive": 9,
+        "form": 9,
+        "place": 8,
+        "layout": 8,
+        "tone": 9
+      },
+      "minus": [],
+      "seen": "3 つの大きさとも設定の窓の幅は同じで、切れ・重なり・折り返しは無く、行は送らずに見える。つまみ＋キーの札＋文は常駐の行・上の 3 行と同じ形。いまどちらが開くかを 3 つの状態すべてで言い切る（「いまは Snipping Tool が開きます」「それまでは Snipping Tool が開きます」「✓ PonStamp が開きます」）。✓ と緑はショートカットの行と同じ。案 A の弱い所（まだ効いていないことが書かれていない・✓ が無い・どの設定か紛らわしい）は 3 つとも直った。弱い所: snipkey-todo の「「MS-SCREENCLIP」を PonStamp に」は文が途中で切れ、開いた Windows の画面で何を押すか（一覧で探して選ぶ）が読み取れない。つまみは朱で入の見た目のままで、まだ効いていないことは枠の文を読んで分かる。青い枠はつまみの行に近く（すき間 約 7px）、行の名前「Windows のキー」はつまみの中心より約 6px 下がる（常駐の行も同じ）。settings の説明は 1 行に 2 文と括弧が入り、読む量が多い。"
+    }
+  }
+}

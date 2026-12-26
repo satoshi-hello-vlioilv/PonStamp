@@ -21,8 +21,8 @@
 - Rust はワークスペース（最上位の `Cargo.toml`・`Cargo.lock`・`target/`。`core`・`ui`・`tools`）。道具は窓（GPUI）を組まずに作れる
 - `ps_core`（`core/src/lib.rs`。窓に依らない・試験から直に呼ぶ）: `pack`（配る ZIP を作る）・ `brand`（名前と版）・`paths`（作業場所）・`store`（`state.json`）・`files`（保存）・
   `pngx`（pHYs・DIBV5）・`release`（置き場を探す）・`update`（写す・取り込む・入れ替える・戻す）・`distribute`（配る）・`install`（ショートカットの決まり）
-- exe（`ui/src/exe/main.rs` ほか）: `backend`（画面の命令の本物）・`screen`（画面を写す）・`hotkeys`（どこでも効くキー）・`snap`（撮る流れ）・`toast`（知らせと札の小窓）・`winctl`（窓を出す・隠す）・`selftest`（自己診断）・`tray`（通知領域）・`shellmenu`（エクスプローラーの右クリック）・`updater`（裏の確かめ）・
-  `lnk`（.lnk）・`clip`（クリップボード）・`autostart`（HKCU の Run）・`proc`（PID を待つ・名前で探す・終わらせる）・`locate`（場所と記録）
+- exe（`ui/src/exe/main.rs` ほか）: `backend`（画面の命令の本物）・`screen`（画面を写す）・`hotkeys`（どこでも効くキー）・`snipkey`（Shift+Windows+S で開く登録）・`snap`（撮る流れ）・`toast`（知らせと札の小窓）・`winctl`（窓を出す・隠す）・`selftest`（自己診断）・`tray`（通知領域）・`shellmenu`（エクスプローラーの右クリック）・`updater`（裏の確かめ）・
+  `lnk`（.lnk）・`clip`（クリップボード）・`autostart`（HKCU の Run）・`reg`（レジストリの読み書き）・`proc`（PID を待つ・名前で探す・終わらせる）・`locate`（場所と記録）
 - Windows の部品を直に呼ぶ所は `#[cfg(windows)] mod imp` に分け、ほかの OS では同じ決まりを小さなファイルで真似る（Linux の本物の窓で通しの確かめができる）
 
 ## 2. 名前と版（1 か所の定義）
@@ -116,6 +116,11 @@ LotScope と同じ形（入口 → 版ごとの写し）。
 - 撮った画像はメモリの中だけ（8 枚まで）。残すのは保存した物だけで、撮っただけの画像をディスクに書かない（見せたくない物が残らないように）
 - キーの決まり（`core/src/hotkey.rs`）: 文字・数字は Ctrl・Alt・Shift・Win から 2 つ以上、F キーは 1 つ以上と組む（ふつうの入力を奪わない）。ほかのアプリと
   ぶつかって届け出られなければ、設定のその行に理由を出す
+- Shift+Windows+S（`ui/src/exe/snipkey.rs`。初めは切）: キーの見張り（低い層のフック）は対策ソフトに疑われるので使わない。Windows 11 はこのキーで `ms-screenclip:` の
+  既定のアプリを開くので、HKCU に候補として登録し、選ぶのは利用者が Windows の設定でする（選んだ印は Windows が守っていて、アプリは書かない）。押されると入口の exe が
+  `--snip` で起き、動いている窓へ頼んで終わる。渡されたアドレスは受け取らない（よその字を引数にしない）
+- 入口の exe は、同じ版の窓が動いていれば、写しを開かずにその場で頼む（`hand_off`）。前は写しが「前の窓の終わり」を 15 秒待っていて、右クリックのメニューからの
+  コピーも、開き直しも遅れていた
 
 ### アイコン
 

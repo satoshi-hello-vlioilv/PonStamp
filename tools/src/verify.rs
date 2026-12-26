@@ -326,6 +326,12 @@ pub fn run(repo: &Path, exe: &Path, work: &Path) -> Result<bool, String> {
     let mut r3 = Run::new(work, &root3);
     let old_running = r3.start_resident(&share.join(&b.exe), &b.exe, Duration::from_secs(60));
     c.check("7 古い版が常駐している", !old_running.is_empty(), format!("{old_running:?}"));
+    // 常駐中に入口へ頼む（右クリックのメニュー・Windows のキーと同じ道）: 前の窓が終わるのを待たずに、頼みを渡して終わる
+    let t0 = Instant::now();
+    let asked = r3.command(&root3.join("app").join(&b.exe)).args(["--copy", "last"]).status().is_ok();
+    let heard = std::fs::read_to_string(root3.join("run").join("wake")).is_ok_and(|w| w.ends_with("copy:last"));
+    let took = t0.elapsed();
+    c.check("7 常駐中に頼むと、すぐに届く", asked && heard && took < Duration::from_secs(3), format!("{took:?}"));
     let newer = bundle::stage(repo, exe, &work.join("unzipped").join(&b.name), &bump(&v, 4), None)?;
     let s = shell(&r3.open(&newer.join(&b.exe), "supersede", WAIT));
     c.check(

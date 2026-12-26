@@ -180,6 +180,24 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
         let shots = wait_shots(cx, 2).await;
         let left = cx.update(crate::snap::veil_sizes).len();
         run.check("キーから撮れて、幕が片付く", shots == 2 && left == 0, format!("{shots} 枚・残った幕 {left}"));
+        // 5c. Windows のキー（Shift+Windows+S）の道: 起こされた 2 つ目の exe が頼んで終わり、この窓が選ぶ幕を出す
+        let asked = Instant::now();
+        let second = std::process::Command::new(&ctx.me).arg(crate::snipkey::SNIP_ARG).env_remove("PONSTAMP_SELFTEST").spawn();
+        let mut veiled = false;
+        while !veiled && asked.elapsed() < Duration::from_secs(20) {
+            cx.background_executor().timer(Duration::from_millis(20)).await;
+            veiled = !cx.update(crate::snap::veil_sizes).is_empty();
+        }
+        let took = asked.elapsed();
+        run.check(
+            "Windows のキーから呼ばれると、すぐ選ぶ幕が出る",
+            second.is_ok() && veiled && took < Duration::from_secs(3),
+            format!("{took:?}"),
+        );
+        cx.background_executor().timer(Duration::from_millis(500)).await;
+        cx.update(|cx| crate::snap::type_on_veil("f", cx));
+        let shots = wait_shots(cx, 3).await;
+        run.check("Windows のキーから撮れる", shots == 3, format!("{shots} 枚"));
         // 6. 画面の止まりが無い
         let panics = PANICS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         run.check("画面のエラーが無い", panics.is_empty(), panics.join(" / "));

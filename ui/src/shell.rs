@@ -277,6 +277,12 @@ impl MainView {
         };
         me.bind(window, cx);
         me.bind_settings(window, cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.recheck_snip_key(cx);
+            }
+        })
+        .detach();
         cx.subscribe(&me.capture.clone(), |this, _, ev: &capture::Event, cx| this.on_capture(ev, cx)).detach();
         me.sync_capture(cx);
         me.sync_inputs(window, cx);
