@@ -2,12 +2,12 @@
 //!
 //! 始まりは 3 つ: どこでも効くキー（hotkeys.rs）・通知領域のメニュー・この窓のボタン。
 //!   - この窓のボタンから撮ったときは、窓を隠して写し、撮り終えたら書き込みの画面で戻る
-//!   - キーとメニューから撮ったときは窓を出さず、右下の札（コピー済み・書き込む・保存）だけを出す（使っているアプリの邪魔をしない）
+//!   - キーとメニューから撮ったときは窓を出さず、右下の札（コピー済み・書き込む・保存・捨てる）だけを出す（使っているアプリの邪魔をしない）
 
 use crate::{locate::log, screen, send, toast, winctl, Cmd};
-use gpui::{prelude::*, AnyWindowHandle, App, Bounds, WindowBounds, WindowKind, WindowOptions};
+use gpui::{prelude::*, AnyWindowHandle, App, Bounds, WeakEntity, WindowBounds, WindowKind, WindowOptions};
 use ps_core::shot::{Area, Screen};
-use ps_ui::api::Take;
+use ps_ui::api::{Folder, Take};
 use ps_ui::card::{Card, CardAct, CARD};
 use ps_ui::on_main;
 use ps_ui::overlay::Overlay;
@@ -18,8 +18,6 @@ use std::time::Duration;
 
 /// 窓・メニューが画面から消えるのを待つ長さ。
 const FADE: Duration = Duration::from_millis(300);
-/// 札を出しておく長さ。
-const CARD_TIME: Duration = Duration::from_secs(8);
 
 /// 撮っている途中か（途中でもう 1 度キーが押されても、重ねて始めない）。
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -29,6 +27,8 @@ thread_local! {
     static LAST: RefCell<Option<Area>> = const { RefCell::new(None) };
     /// 出している幕と、覆う所（モニターごと。机の上の座標）
     static VEILS: RefCell<Vec<(AnyWindowHandle, Area)>> = const { RefCell::new(Vec::new()) };
+    /// 出している札（次を撮ったら片付ける）
+    static SHOWN: RefCell<Option<(AnyWindowHandle, WeakEntity<Card>)>> = const { RefCell::new(None) };
 }
 
 /// 管理者に使用を止められているか（止められていれば、窓を出して理由を見せる）。
@@ -172,6 +172,12 @@ pub fn type_on_veil(key: &'static str, cx: &mut App) {
     let _ = cx.update_window(h, |_, w, cx| w.dispatch_keystroke(key, cx));
 }
 
+/// 自己診断: 出ている札のボタンを押す。→ 札が出ていたか
+pub fn press_card(act: CardAct, cx: &mut App) -> bool {
+    let Some((h, card)) = SHOWN.with(|s| s.borrow().clone()) else { return false };
+    cx.update_window(h, |_, window, cx| card.update(cx, |c, cx| c.act(act, window, cx)).is_ok()).unwrap_or(false)
+}
+
 /// 終わり: 幕を片付け、この窓から始めたなら窓を戻す。
 fn end(win: AnyWindowHandle, inside: bool, said: Option<&str>, cx: &mut App) {
     BUSY.store(false, Ordering::SeqCst);
@@ -192,19 +198,30 @@ fn take_area(win: AnyWindowHandle, inside: bool, s: &Screen, a: Area, cx: &mut A
     LAST.with(|l| *l.borrow_mut() = Some(a.moved(s.x, s.y)));
     log(&format!("SHOT {}×{}", a.w, a.h));
     let (image, scale) = (s.cut(a), s.scale);
-    let thumb = on_main(cx, |me, cx| me.take_shot(image, scale, inside, cx)).flatten();
+    let taken = on_main(cx, |me, cx| me.take_shot(image, scale, inside, cx)).flatten();
     end(win, inside, None, cx);
-    if !inside {
-        let card = Card::new(thumb, a.w, a.h, |act, window, cx| {
-            match act {
-                CardAct::Edit => send(Cmd::Show),
-                CardAct::Save => {
-                    on_main(cx, |me, cx| me.save_shot_aloud(cx));
-                }
-                CardAct::Close => {}
+    if let Some(taken) = taken.filter(|_| !inside) {
+        let id = taken.id;
+        let card = Card::new(taken.thumb, a.w, a.h, taken.saving, move |act, cx| match act {
+            CardAct::Edit => send(Cmd::Show),
+            CardAct::Close => {}
+            _ => {
+                on_main(cx, |me, cx| match act {
+                    CardAct::Save => me.save_shot_aloud(id, cx),
+                    CardAct::Folder => me.open_folder(Folder::Capture, cx),
+                    CardAct::Discard => me.discard_shot(id, cx),
+                    _ => me.undiscard_shot(id, cx),
+                });
             }
-            window.remove_window();
         });
-        toast::popup(cx, CARD, CARD_TIME, move |_| card);
+        if let Some((before, _)) = SHOWN.take() {
+            let _ = cx.update_window(before, |_, window, _| window.remove_window());
+        }
+        toast::popup(cx, CARD, move |window, cx| {
+            SHOWN.set(Some((window.window_handle(), cx.weak_entity())));
+            let mut card = card;
+            card.stay(window, cx);
+            card
+        });
     }
 }

@@ -7,6 +7,7 @@ pub mod files;
 pub mod fleet;
 pub mod hotkey;
 pub mod install;
+pub mod naming;
 pub mod pack;
 pub mod paths;
 pub mod place;

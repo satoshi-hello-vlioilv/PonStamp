@@ -53,6 +53,18 @@ pub(crate) struct Shot {
     pub at: String,
     /// 保存した後に変えていないか
     pub saved: bool,
+    pub auto: Auto,
+}
+
+/// 撮ったときに、アプリが自分で置いた物（撮り損ねを捨てるときに、一緒に片付ける）。
+#[derive(Default)]
+pub(crate) struct Auto {
+    /// クリップボードに置いた中身の番号
+    pub copied: Option<u32>,
+    /// 自動で保存したファイル
+    pub file: Option<String>,
+    /// 捨てた（置き終える前に捨てられたら、置いてすぐ片付ける）
+    pub dropped: bool,
 }
 
 /// 書いた物を動かしている途中。
@@ -182,7 +194,7 @@ impl CaptureView {
         let thumb = imaging::shot_thumb(doc.flat(), doc.view(), THUMB.0, THUMB.1);
         self.last_id += 1;
         let at = chrono::Local::now().format("%H:%M").to_string();
-        self.shots.insert(0, Shot { id: self.last_id, doc, thumb: thumb.clone(), at, saved: false });
+        self.shots.insert(0, Shot { id: self.last_id, doc, thumb: thumb.clone(), at, saved: false, auto: Auto::default() });
         for s in self.shots.drain(KEEP.min(self.shots.len())..) {
             self.old.extend(s.thumb);
         }
@@ -204,10 +216,15 @@ impl CaptureView {
 
     /// 保存し終えた印を付ける（保存している間に、ほかの 1 枚を開いたり消したりしても取り違えない）。
     pub(crate) fn mark_saved(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(s) = self.shots.iter_mut().chain(&mut self.removed).find(|s| s.id == id) {
+        if let Some(s) = self.find(id) {
             s.saved = true;
         }
         cx.notify();
+    }
+
+    /// その番号の 1 枚（消した後でも、まだ戻せる間は見つかる）。
+    pub(crate) fn find(&mut self, id: u64) -> Option<&mut Shot> {
+        self.shots.iter_mut().chain(&mut self.removed).find(|s| s.id == id)
     }
 
     /// 並びから消す（保存したファイルは残る）。`forget` するまでは `restore` で戻せる。
@@ -1046,6 +1063,30 @@ mod tests {
         assert_eq!(state(&mut cx), (vec![1], Some(1), vec![]));
         on(&mut cx, |me, cx| me.undo_last(cx));
         assert_eq!(state(&mut cx), (vec![2, 1], Some(2), vec![2]));
+    }
+
+    /// 撮ったら自動で保存: 札から捨てるとファイルも片付き、元に戻すとまた保存する。置き終える前に捨てても残さない。
+    #[test]
+    fn a_discarded_shot_takes_its_file_with_it() {
+        let mut cx = open();
+        let next = |cx: &mut HeadlessAppContext| on(cx, |_, cx| crate::api::api(cx).0.next_name().unwrap());
+        on(&mut cx, |me, cx| me.set_auto_save(true, cx));
+        on(&mut cx, |me, cx| me.set_shot_name("手順_{連番}".into(), cx));
+        take(&mut cx, 1);
+        assert_eq!((state(&mut cx), next(&mut cx)), ((vec![1], Some(1), vec![1]), "手順_002".into()), "撮るだけで保存済みになる");
+        on(&mut cx, |me, cx| me.discard_shot(1, cx));
+        assert_eq!((state(&mut cx).0, next(&mut cx)), (vec![], "手順_001".into()), "ファイルも片付く");
+        on(&mut cx, |me, cx| me.undiscard_shot(1, cx));
+        assert_eq!((state(&mut cx), next(&mut cx)), ((vec![1], Some(1), vec![1]), "手順_002".into()));
+        // 裏で置いている途中に捨てる
+        cx.update(|cx| {
+            crate::on_main(cx, |me, cx| {
+                me.take_shot(tiny_skia::Pixmap::new(40, 30).unwrap(), 1.0, false, cx);
+                me.discard_shot(2, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!((state(&mut cx).0, next(&mut cx)), (vec![1], "手順_002".into()));
     }
 
     /// 本物のクリックで: ごみ箱を押すと 1 枚だけ消え、その下の札（押すと開く）には届かない。

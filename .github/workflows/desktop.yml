@@ -46,6 +46,13 @@ jobs:
           Get-ChildItem "$env:PONSTAMP_LOCAL_ROOT\logs" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName -Tail 25 -Encoding utf8 }
           cargo tools selftest $env:PONSTAMP_SELFTEST
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      # 文字の読み取りは Windows に入っている物を使う。日本語の読み取りが無い機械なら入れてから、誤りの率を測る（上限を超えたら失敗）
+      - name: 文字の読み取りの精度
+        run: |
+          $ja = Get-WindowsCapability -Online -Name "Language.OCR~~~ja-JP~0.0.1.0"
+          Write-Host "日本語の読み取り: $($ja.State)"
+          if ($ja.State -ne "Installed") { Add-WindowsCapability -Online -Name $ja.Name | Out-Null }
+          cargo run --release --locked -p ponstamp-ui --example ocr
       - name: 更新の通し（本物の窓）
         run: cargo tools verify --exe "target\release\$env:EXE" --work "$env:RUNNER_TEMP\verify"
       - name: 配る ZIP を作る

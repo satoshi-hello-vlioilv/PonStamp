@@ -7,13 +7,14 @@ use ps_core::access::{self, Change, Changed, Row, Table};
 use ps_core::brand::brand;
 use ps_core::fleet::{self, Order, Place};
 use ps_core::hotkey::ACTIONS;
+use ps_core::naming::{Part, Rule};
 use ps_core::paths::read_json;
 use ps_core::release::DISTRIBUTE;
 use ps_core::{files, install, pngx};
 use ps_ui::api::{Backend, Folder, Res, Take};
 use serde_json::{json, Map, Value};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct Real {
     ctx: Arc<Ctx>,
@@ -113,14 +114,34 @@ impl Backend for Real {
         Ok(st)
     }
 
-    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32, to: Folder) -> Res<String> {
+    fn save_png(&self, png: Vec<u8>, name: Option<&str>, dpi: u32, to: Folder) -> Res<String> {
+        /// 名前を決めてから置くまでを 1 つずつにする（続けて撮っても、同じ連番を 2 つに付けない）
+        static ONE: Mutex<()> = Mutex::new(());
         let png = pngx::with_dpi(&png, dpi)?;
-        files::save(&self.ctx.folder(to), name, &png).map(|p| p.display().to_string())
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let name = name.map_or_else(|| self.next_name(), |n| Ok(n.into()))?;
+        files::save(&self.ctx.folder(to), &name, &png).map(|p| p.display().to_string())
     }
 
-    fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<bool> {
+    fn next_name(&self) -> Res<String> {
+        let rule = Rule::of(self.ctx.store.load()["captureName"].as_str().unwrap_or(""));
+        let taken = if rule.has(Part::Count) { files::png_names(&self.ctx.folder(Folder::Capture)) } else { vec![] };
+        Ok(rule.name(now(), taken.iter().map(String::as_str)))
+    }
+
+    fn discard(&self, copied: Option<u32>, file: Option<&str>) -> Res<()> {
+        if let Some(mark) = copied {
+            clip::clear(mark)?;
+        }
+        match file.map(std::fs::remove_file) {
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("保存したファイルを消せませんでした: {e}")),
+            _ => Ok(()),
+        }
+    }
+
+    fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<Option<u32>> {
         if !cfg!(windows) {
-            return Ok(false);
+            return Ok(None);
         }
         let png = pngx::with_dpi(&png, dpi)?;
         let dib = pngx::dibv5(&pngx::decode(&png)?, dpi);

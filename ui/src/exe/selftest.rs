@@ -12,6 +12,7 @@ use ps_core::install;
 use ps_core::stamp::{export_png, Kind, Settings};
 use ps_ui::admin::Tab;
 use ps_ui::api::{Folder, Take};
+use ps_ui::card::CardAct;
 use ps_ui::on_main;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -45,6 +46,17 @@ impl Run {
     fn check(&mut self, name: &str, ok: bool, info: impl std::fmt::Display) {
         self.results.push(json!({"name": name, "ok": ok, "info": info.to_string()}));
     }
+}
+
+/// そうなるまで待つ（5 秒まで）。→ なったか
+async fn wait_for(cx: &mut AsyncApp, ok: impl Fn() -> bool) -> bool {
+    for _ in 0..50 {
+        if ok() {
+            return true;
+        }
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+    }
+    ok()
 }
 
 /// 望みの知らせが出るまで待つ（5 秒まで。出なければ、そのとき出ている知らせ）。→ (知らせの字, 失敗の知らせか)
@@ -105,7 +117,7 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
                 .background_executor()
                 .spawn(async move {
                     let png = export_png(&s)?;
-                    b.save_png(png, &name, 600, Folder::Stamp)
+                    b.save_png(png, Some(&name), 600, Folder::Stamp)
                 })
                 .await;
             match r {
@@ -117,7 +129,7 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
         let one = Settings { kind: Kind::Mitome, dpi: 300, ..base.clone() };
         let b = backend.clone();
         let c = cx.background_executor().spawn(async move { b.copy_png(export_png(&one)?, 300) }).await;
-        run.check("クリップボードへ置ける", matches!(c, Ok(n) if n == cfg!(windows)), format!("{c:?}"));
+        run.check("クリップボードへ置ける", matches!(c, Ok(n) if n.is_some() == cfg!(windows)), format!("{c:?}"));
         // 3b. 本物の「コピー」: 押すと知らせが「コピーしました」になる（失敗の知らせが出ない）
         cx.update(|cx| on_main(cx, |me, cx| me.copy_stamp(cx)));
         let (text, err) = wait_toast(cx, |_| true).await;
@@ -129,7 +141,7 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
         // 3d. ものさし（印と同じ道。Windows は窓が解像度つきで置く）
         let b = backend.clone();
         let r = cx.background_executor().spawn(async move { b.copy_png(ps_core::ruler::export_png(300)?, 300) }).await;
-        run.check("ものさしをコピーできる", matches!(r, Ok(n) if n == cfg!(windows)), format!("{r:?}"));
+        run.check("ものさしをコピーできる", matches!(r, Ok(n) if n.is_some() == cfg!(windows)), format!("{r:?}"));
         // 4. 登録した印を覚え、読み直せる
         let before = ctx.store.load();
         let mut list = before["presets"].as_array().cloned().unwrap_or_default();
@@ -210,7 +222,39 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
             text.contains("1 枚消しました") && (less, back) == (2, 3),
             format!("{less} 枚 → {back} 枚"),
         );
-        // 5e. 管理の画面: 3 つの面を順に描き、置き場に届くなら、画面と同じ口で中身を読める
+        // 5e. 自動で保存: 撮るだけで決めた名前のファイルができ、札のごみ箱で捨てると一緒に消え、元に戻すとまた保存する
+        let set = |cx: &mut AsyncApp, auto: bool, name: String| {
+            cx.update(|cx| {
+                on_main(cx, |me, cx| {
+                    me.set_auto_save(auto, cx);
+                    me.set_shot_name(name, cx);
+                })
+            })
+        };
+        let (was, dir) = (ctx.store.load(), ctx.folder(Folder::Capture));
+        set(cx, true, "自己診断_{連番}".into());
+        let kept = || ctx.store.load()["autoSave"] == "on" && ctx.store.load()["captureName"] == "自己診断_{連番}";
+        let st = wait_for(cx, kept).await;
+        cx.background_executor().timer(Duration::from_millis(300)).await; // 画面の控えに届くまで
+                                                                          // 保存先に前からある物は数えない
+        let made = || ps_core::files::png_names(&dir).iter().filter(|n| n.starts_with("自己診断_")).count();
+        let first = made();
+        crate::snap::begin(Take::Full, 0, false);
+        let auto = wait_for(cx, || made() == first + 1).await;
+        let pressed = cx.update(|cx| crate::snap::press_card(CardAct::Discard, cx));
+        let gone = wait_for(cx, || made() == first).await && wait_shots(cx, 3).await == 3;
+        let undone = cx.update(|cx| crate::snap::press_card(CardAct::Undo, cx));
+        let back = wait_for(cx, || made() == first + 1).await && wait_shots(cx, 4).await == 4;
+        run.check(
+            "撮ると自動で保存され、札で捨てると一緒に消え、元に戻せる",
+            st && auto && pressed && gone && undone && back,
+            format!("設定 {st}・保存 {auto}・札 {pressed}・片付け {gone}・戻す {undone}/{back}"),
+        );
+        // 後始末: 確かめで作ったファイルと設定を残さない
+        cx.update(|cx| crate::snap::press_card(CardAct::Discard, cx));
+        wait_for(cx, || made() == first).await;
+        set(cx, was["autoSave"] == "on", was["captureName"].as_str().unwrap_or("").into());
+        // 5f. 管理の画面: 3 つの面を順に描き、置き場に届くなら、画面と同じ口で中身を読める
         for tab in [Tab::Release, Tab::Fleet, Tab::Access] {
             cx.update(|cx| {
                 let main = cx.windows().into_iter().next();

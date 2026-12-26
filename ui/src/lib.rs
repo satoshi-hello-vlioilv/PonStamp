@@ -19,6 +19,7 @@ mod dialogs;
 mod home;
 pub mod icons;
 pub mod imaging;
+pub mod ocr;
 mod orders;
 pub mod overlay;
 mod panel;

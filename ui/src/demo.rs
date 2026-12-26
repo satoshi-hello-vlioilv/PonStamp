@@ -6,6 +6,7 @@ use ps_core::access::{self, Role, Table};
 use ps_core::distribute::Who;
 use ps_core::fleet;
 use ps_core::hotkey::ACTIONS;
+use ps_core::naming::{self, Rule};
 use ps_core::paths::now_text;
 use ps_core::shot::{Area, Screen};
 use ps_core::stamp::FontBook;
@@ -15,6 +16,8 @@ use tiny_skia::{FillRule, Paint, Pixmap, Rect, Transform};
 
 pub struct Demo {
     state: Mutex<Value>,
+    /// 保存した名前（拡張子なし）
+    pub files: Mutex<Vec<String>>,
     shared: Mutex<Shared>,
 }
 
@@ -34,6 +37,7 @@ impl Demo {
             "updateSource": "\\\\fs01\\共有\\Releases",
             "updateSourceUsed": "\\\\fs01\\共有\\Releases",
             "releaseFolder": "", "versionsFolder": "",
+            "captureName": naming::DEFAULT, "autoSave": "",
             "autostart": {"on": true, "can": true},
             "snipKey": {"can": true, "on": false, "chosen": false},
             "info": {"shell": "gpui", "name": "PonStamp", "version": version, "installed": true, "root": "C:\\Users\\yamada\\AppData\\Local\\PonStamp"},
@@ -45,7 +49,7 @@ impl Demo {
         for a in &ACTIONS {
             state[a.key] = json!(a.default);
         }
-        Demo { state: Mutex::new(state), shared: Mutex::new(Shared::new(version)) }
+        Demo { state: Mutex::new(state), files: Mutex::default(), shared: Mutex::new(Shared::new(version)) }
     }
 
     /// 初めて開いた PC（登録した印なし・ショートカットを尋ねる）。
@@ -195,12 +199,21 @@ impl Backend for Demo {
         }
         Ok(s.clone())
     }
-    fn save_png(&self, _png: Vec<u8>, name: &str, _dpi: u32, to: Folder) -> Res<String> {
-        let dir = self.state.lock().unwrap()[to.key()].as_str().unwrap_or("").to_string();
-        Ok(format!("{dir}\\{name}.png"))
+    fn save_png(&self, _png: Vec<u8>, name: Option<&str>, _dpi: u32, to: Folder) -> Res<String> {
+        let name = name.map_or_else(|| self.next_name(), |n| Ok(n.into()))?;
+        self.files.lock().unwrap().push(name.clone());
+        Ok(format!("{}\\{name}.png", self.state.lock().unwrap()[to.key()].as_str().unwrap_or("")))
     }
-    fn copy_png(&self, _png: Vec<u8>, _dpi: u32) -> Res<bool> {
-        Ok(true)
+    fn next_name(&self) -> Res<String> {
+        let rule = Rule::of(self.state.lock().unwrap()["captureName"].as_str().unwrap_or(""));
+        Ok(rule.name(fleet::now(), self.files.lock().unwrap().iter().map(String::as_str)))
+    }
+    fn copy_png(&self, _png: Vec<u8>, _dpi: u32) -> Res<Option<u32>> {
+        Ok(Some(1))
+    }
+    fn discard(&self, _copied: Option<u32>, file: Option<&str>) -> Res<()> {
+        self.files.lock().unwrap().retain(|n| file.is_none_or(|f| !f.ends_with(&format!("\\{n}.png"))));
+        Ok(())
     }
     fn open_folder(&self, _which: Folder) -> Res<()> {
         Ok(())

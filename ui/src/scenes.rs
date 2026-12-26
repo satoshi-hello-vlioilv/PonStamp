@@ -1,7 +1,7 @@
 //! 撮る場面（撮影の道具・試験・自己診断が、画面をその状態にする）。
 
 use crate::admin::Tab;
-use crate::card::Card;
+use crate::card::{Card, CardAct};
 use crate::overlay::Overlay;
 use crate::shell::{Dialog, MainView, Page};
 use crate::{demo, imaging};
@@ -22,6 +22,8 @@ pub const NAMES: &[&str] = &[
     "large-capture-many",
     "large-capture-removed",
     "large-capture-saved",
+    "settings-auto",
+    "large-settings",
     "capture-empty",
     "capture",
     "capture-text",
@@ -66,7 +68,7 @@ pub const NAMES: &[&str] = &[
 ];
 
 /// 窓とは別に出す物の場面（撮る所を選ぶ幕・引いている途中・撮り終えた知らせの札）。
-pub const SEPARATE: &[&str] = &["overlay", "overlay-drag", "card"];
+pub const SEPARATE: &[&str] = &["overlay", "overlay-drag", "card", "card-auto", "card-gone", "card-auto-gone"];
 
 /// 撮るときの表示倍率（利用者の PC と同じ 125%）。
 pub const SCALE: f32 = 1.25;
@@ -132,10 +134,18 @@ pub fn separate(name: &str, window: &mut Window, cx: &mut App) -> Entity<gpui_co
     let k = SCALE;
     let vs = window.viewport_size();
     let screen = demo::screen((f32::from(vs.width) * k) as u32, (f32::from(vs.height) * k) as u32, k);
-    let view: AnyView = if name == "card" {
+    let view: AnyView = if name.starts_with("card") {
+        let screen = demo::screen(1600, 1000, k);
         let a = screen.windows[1];
         let thumb = imaging::shot_thumb(&screen.image, a, 260.0, 160.0);
-        cx.new(|_| Card::new(thumb, a.w, a.h, |_, _, _| {})).into()
+        cx.new(|cx| {
+            let mut c = Card::new(thumb, a.w, a.h, name.starts_with("card-auto"), |_, _| {});
+            if name.ends_with("gone") {
+                c.act(CardAct::Discard, window, cx);
+            }
+            c
+        })
+        .into()
     } else {
         cx.new(|cx| {
             let mut o = Overlay::new(Arc::new(screen), |_, _, _| {}, window, cx);
@@ -284,6 +294,16 @@ pub fn run(name: &'static str, window: &mut Window, cx: &mut App) {
             "name" => me.open_name_dialog(None, window, cx),
             "check" => me.open_dialog(Dialog::Check, window, cx),
             "settings" => me.open_dialog(Dialog::Settings, window, cx),
+            "settings-auto" | "large-settings" => {
+                if name.starts_with("large") {
+                    me.set_zoom(125, window, cx);
+                }
+                let name = "手順書_{日付}_{連番}";
+                me.st["captureName"] = json!(name);
+                me.open_dialog(Dialog::Settings, window, cx);
+                me.set_auto_save(true, cx);
+                me.set_shot_name(name.into(), cx);
+            }
             "ordered" => {
                 me.st["update"] = json!({"state": "ready", "ready": demo::NEXT, "distributed": {"version": demo::NEXT}});
                 let order = json!({"version": demo::NEXT, "by": "suzuki", "byPc": "SOUMU-02", "at": "2026-12-01T10:20:00", "reason": "日付印の不具合を直しました", "left": 278, "delayed": false});

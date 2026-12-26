@@ -6,7 +6,7 @@
 
 use crate::admin::{self, AdminView, Tab};
 use crate::api::{api, run, strings, Backend, Folder, Res, Take};
-use crate::capture::{self, CaptureView, StampPick};
+use crate::capture::{self, Auto, CaptureView, StampPick};
 use crate::icons::{icon, Ic};
 use crate::imaging::{self, Ground};
 use crate::settings::ver_text;
@@ -23,6 +23,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use ps_core::brand::brand;
 use ps_core::presets::{self, Preset};
+use ps_core::shot::Doc;
 use ps_core::stamp::settings::FONT_CANDIDATES;
 use ps_core::stamp::{export_png, FontBook, Kind, Settings};
 use serde_json::{json, Map, Value};
@@ -149,6 +150,10 @@ pub struct MainView {
     pub(crate) in_size: Entity<InputState>,
     pub(crate) in_pname: Entity<InputState>,
     pub(crate) in_out: Entity<InputState>,
+    /// 撮った画像の名前の、先頭の字
+    pub(crate) in_head: Entity<InputState>,
+    /// 次に保存する画像の名前（設定の見本）
+    pub(crate) next_name: String,
     pub(crate) in_capture: Entity<InputState>,
     pub(crate) in_source: Entity<InputState>,
     pub(crate) in_color: Entity<ColorPickerState>,
@@ -188,6 +193,14 @@ pub(crate) const SL_BORDER: usize = 2;
 pub(crate) const SL_BOLD: usize = 3;
 pub(crate) const SL_KASURE: usize = 4;
 pub(crate) const SL_TILT: usize = 5;
+
+/// 撮った 1 枚について、右下の札が見せる・使う物。
+pub struct Taken {
+    pub id: u64,
+    pub thumb: Option<Arc<RenderImage>>,
+    /// 自動で保存するか
+    pub saving: bool,
+}
 
 /// 窓が置かなかった画像（ほかの OS）を、画面の仕組みでクリップボードへ置く。
 fn put_on_clipboard(left: Option<Vec<u8>>, cx: &mut gpui::App) {
@@ -273,6 +286,8 @@ impl MainView {
             in_size: text_input(window, cx, "mm"),
             in_pname: text_input(window, cx, ""),
             in_out: text_input(window, cx, "PNG の保存先フォルダ"),
+            in_head: text_input(window, cx, "先頭の字（なし）"),
+            next_name: String::new(),
             in_capture: text_input(window, cx, "撮った画像の保存先フォルダ"),
             in_source: text_input(window, cx, "例: \\\\server\\共有\\Releases"),
             in_color: cx.new(|cx| ColorPickerState::new(window, cx)),
@@ -628,8 +643,7 @@ impl MainView {
             cx,
             move |b| {
                 let png = draw()?;
-                let native = b.copy_png(png.clone(), dpi)?;
-                Ok((!native).then_some(png))
+                Ok(b.copy_png(png.clone(), dpi)?.is_none().then_some(png))
             },
             move |me, r, cx| {
                 let (text, err) = match r {
@@ -652,14 +666,14 @@ impl MainView {
         &mut self,
         draw: impl FnOnce() -> Res<Vec<u8>> + Send + 'static,
         dpi: u32,
-        name: String,
+        name: Option<String>,
         to: Folder,
         cx: &mut Context<Self>,
     ) {
         let shot = self.capture.read(cx).open_id().filter(|_| to == Folder::Capture);
         self.ask(
             cx,
-            move |b| b.save_png(draw()?, &name, dpi, to),
+            move |b| b.save_png(draw()?, name.as_deref(), dpi, to),
             move |me, r, cx| match r {
                 Ok(path) => {
                     if let Some(id) = shot {
@@ -679,7 +693,7 @@ impl MainView {
 
     pub(crate) fn save_stamp(&mut self, cx: &mut Context<Self>) {
         let s = self.s.clone();
-        self.save_out(move || export_png(&s), self.s.dpi, self.file_base(), Folder::Stamp, cx);
+        self.save_out(move || export_png(&s), self.s.dpi, Some(self.file_base()), Folder::Stamp, cx);
     }
 
     // ------------------------------------------------------------ 画面の切り替えと、画面キャプチャ
@@ -744,30 +758,123 @@ impl MainView {
     }
 
     /// 撮った物を受け取る（窓が渡す）: 並びに足してクリップボードへ置く。知らせは窓が出す（card）か、ここで出す（aloud）。→ 見本
-    pub fn take_shot(&mut self, image: tiny_skia::Pixmap, scale: f32, aloud: bool, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+    pub fn take_shot(&mut self, image: tiny_skia::Pixmap, scale: f32, aloud: bool, cx: &mut Context<Self>) -> Option<Taken> {
         let thumb = self.capture.update(cx, |v, cx| v.add(image, scale, cx));
         self.page = Page::Capture;
         self.dialog = Dialog::None;
         self.sync_capture(cx);
-        if aloud {
-            self.copy_shot("撮った画像をコピーしました。このまま Ctrl+V で貼れます", cx);
-        } else if let Some(doc) = self.capture.read(cx).doc().cloned() {
-            // 知らせは窓の札が出すので、失敗だけを言う
-            let dpi = doc.dpi();
-            self.ask(
-                cx,
-                move |b| {
-                    let png = doc.png()?;
-                    Ok((!b.copy_png(png.clone(), dpi)?).then_some(png))
-                },
-                |_, r, cx| match r {
-                    Ok(left) => put_on_clipboard(left, cx),
-                    Err(e) => api(cx).0.notify(&format!("コピーできませんでした：{e}")),
-                },
-            );
-        }
+        let view = self.capture.read(cx);
+        let (doc, id) = view.doc().cloned().zip(view.open_id())?;
+        self.keep_new_shot(id, doc, aloud, cx);
         cx.notify();
-        thumb
+        Some(Taken { id, thumb, saving: self.auto_save() })
+    }
+
+    /// 撮ったばかりの 1 枚をクリップボードへ置き、「撮ったら自動で保存」なら保存もする。
+    /// 失敗は必ず言う。できたことは、窓の札が言うので、aloud のときだけここで言う。
+    fn keep_new_shot(&mut self, id: u64, doc: Doc, aloud: bool, cx: &mut Context<Self>) {
+        let auto = self.auto_save();
+        self.ask(
+            cx,
+            move |b| {
+                let (png, dpi) = (doc.png()?, doc.dpi());
+                let copied = b.copy_png(png.clone(), dpi);
+                let file = auto.then(|| b.save_png(png.clone(), None, dpi, Folder::Capture));
+                Ok((png, copied, file))
+            },
+            move |me, r, cx| {
+                let (png, copied, file) = match r {
+                    Ok(v) => v,
+                    Err(e) => return me.say_new_shot(format!("コピーできませんでした：{e}"), true, aloud, cx),
+                };
+                let mut fails = vec![];
+                let mut put = Auto::default();
+                match copied {
+                    Ok(mark) => {
+                        put_on_clipboard(mark.is_none().then_some(png), cx);
+                        put.copied = mark;
+                    }
+                    Err(e) => fails.push(format!("コピーできませんでした：{e}")),
+                }
+                match file {
+                    Some(Ok(path)) => put.file = Some(path),
+                    Some(Err(e)) => fails.push(format!("保存できませんでした：{e}")),
+                    None => {}
+                }
+                let saved = put.file.is_some();
+                let gone = me.capture.update(cx, |v, _| match v.find(id) {
+                    Some(s) if !s.auto.dropped => {
+                        (s.saved, s.auto) = (saved, std::mem::take(&mut put));
+                        false
+                    }
+                    _ => true,
+                });
+                // 置き終える前に捨てられていた
+                if gone {
+                    return me.clear_auto(put, cx);
+                }
+                let done = if saved {
+                    "コピーして、「画面キャプチャ」フォルダに保存しました"
+                } else {
+                    "撮った画像をコピーしました。このまま Ctrl+V で貼れます"
+                };
+                match fails.is_empty() {
+                    true if aloud => me.say(done, false, cx),
+                    true => {}
+                    false => me.say_new_shot(fails.join("。"), true, aloud, cx),
+                }
+            },
+        );
+    }
+
+    /// 撮ったばかりの 1 枚の知らせ（窓が隠れているときは、窓の知らせで言う）。
+    fn say_new_shot(&mut self, text: String, err: bool, aloud: bool, cx: &mut Context<Self>) {
+        if aloud {
+            self.say(text, err, cx);
+        } else {
+            api(cx).0.notify(&text);
+        }
+    }
+
+    /// 撮ったら自動で保存するか（設定）。
+    pub fn auto_save(&self) -> bool {
+        self.st["autoSave"] == "on"
+    }
+
+    /// 撮り損ねを捨てる（右下の札から）: 並びから消し、撮ったときに自動で置いた物（コピー・保存したファイル）も片付ける。
+    pub fn discard_shot(&mut self, id: u64, cx: &mut Context<Self>) {
+        let put = self.capture.update(cx, |v, cx| {
+            let put = std::mem::replace(&mut v.find(id)?.auto, Auto { dropped: true, ..Auto::default() });
+            v.remove(&[id], cx);
+            Some(put)
+        });
+        if let Some(put) = put {
+            self.clear_auto(put, cx);
+        }
+    }
+
+    /// 捨てた 1 枚を戻す（右下の札から）: 並びに戻し、もう 1 度コピー（自動で保存なら保存も）する
+    pub fn undiscard_shot(&mut self, id: u64, cx: &mut Context<Self>) {
+        let found = self.capture.update(cx, |v, _| {
+            let s = v.find(id)?;
+            s.auto = Auto::default();
+            Some(s.doc.clone())
+        });
+        let Some(doc) = found else { return };
+        self.undo(Undo::Shots(1), cx);
+        self.keep_new_shot(id, doc, false, cx);
+    }
+
+    fn clear_auto(&mut self, put: Auto, cx: &mut Context<Self>) {
+        self.ask(
+            cx,
+            move |b| b.discard(put.copied, put.file.as_deref()),
+            |_, r, cx| {
+                if let Err(e) = r {
+                    api(cx).0.notify(&e);
+                }
+            },
+        );
     }
 
     /// 書き込んだ画像をコピーする。
@@ -778,13 +885,11 @@ impl MainView {
     }
 
     /// 撮った画像を保存し、窓が隠れていても分かるよう、窓の知らせで言う（右下の札から）。
-    pub fn save_shot_aloud(&mut self, cx: &mut Context<Self>) {
-        let view = self.capture.read(cx);
-        let Some((doc, id)) = view.doc().cloned().zip(view.open_id()) else { return };
-        let name = ps_core::shot::file_base(ps_core::fleet::now());
+    pub fn save_shot_aloud(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(doc) = self.capture.update(cx, |v, _| Some(v.find(id)?.doc.clone())) else { return };
         self.ask(
             cx,
-            move |b| b.save_png(doc.png()?, &name, doc.dpi(), Folder::Capture),
+            move |b| b.save_png(doc.png()?, None, doc.dpi(), Folder::Capture),
             move |me, r, cx| {
                 if r.is_ok() {
                     me.capture.update(cx, |v, cx| v.mark_saved(id, cx));
@@ -798,8 +903,8 @@ impl MainView {
     /// 書き込んだ画像を保存する。
     pub fn save_shot(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.capture.read(cx).doc().cloned() else { return };
-        let (dpi, name) = (doc.dpi(), ps_core::shot::file_base(ps_core::fleet::now()));
-        self.save_out(move || doc.png(), dpi, name, Folder::Capture, cx);
+        let dpi = doc.dpi();
+        self.save_out(move || doc.png(), dpi, None, Folder::Capture, cx);
     }
 
     pub(crate) fn open_shot(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1010,7 +1115,10 @@ impl MainView {
         self.menu = None;
         self.dialog = d;
         match d {
-            Dialog::Settings => self.sync_settings_inputs(window, cx),
+            Dialog::Settings => {
+                self.sync_settings_inputs(window, cx);
+                self.read_next_name(cx);
+            }
             Dialog::Check => self.ruler = imaging::ruler(300),
             _ => {}
         }
@@ -1094,10 +1202,9 @@ impl MainView {
     /// 保存していない画像をすべて保存する（管理者の指示で開き直す前に。撮った画像はアプリを終えると消えるため）。
     pub fn save_unsaved(&mut self, cx: &mut Context<Self>) {
         let backend = api(cx).0;
-        let name = ps_core::shot::file_base(ps_core::fleet::now());
         self.capture.update(cx, |v, _| {
             for s in v.shots.iter_mut().filter(|s| !s.saved) {
-                s.saved = s.doc.png().and_then(|png| backend.save_png(png, &name, s.doc.dpi(), Folder::Capture)).is_ok();
+                s.saved = s.doc.png().and_then(|png| backend.save_png(png, None, s.doc.dpi(), Folder::Capture)).is_ok();
             }
         });
     }
@@ -1478,7 +1585,7 @@ impl MainView {
         });
     }
 
-    pub(crate) fn open_folder(&mut self, which: Folder, cx: &mut Context<Self>) {
+    pub fn open_folder(&mut self, which: Folder, cx: &mut Context<Self>) {
         self.act(cx, move |b| b.open_folder(which), |_, (), _| {});
     }
 

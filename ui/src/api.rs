@@ -62,10 +62,15 @@ pub trait Backend: Send + Sync + 'static {
     fn save_last(&self, value: Value) -> Res<()>;
     fn save_presets(&self, value: Value) -> Res<()>;
     fn set_settings(&self, patch: Map<String, Value>) -> Res<Value>;
-    /// PNG で保存する（PNG は解像度つき）。→ 保存したファイルの場所
-    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32, to: Folder) -> Res<String>;
-    /// 画像をクリップボードへ。→ 窓が置いたか（false なら画面が自分の仕組みで置く）
-    fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<bool>;
+    /// PNG で保存する（PNG は解像度つき）。name が無ければ、設定の「名前の決まり」で付ける。→ 保存したファイルの場所
+    fn save_png(&self, png: Vec<u8>, name: Option<&str>, dpi: u32, to: Folder) -> Res<String>;
+    /// 撮った画像を次に保存するときの名前（いまの決まりと、保存先にある物から）。
+    fn next_name(&self) -> Res<String>;
+    /// 画像をクリップボードへ。→ 窓が置いたなら、その中身の番号（None なら画面が自分の仕組みで置く）
+    fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<Option<u32>>;
+    /// 撮ったときに自動で置いた物を片付ける: クリップボード（copied の番号のままなら空にする。ほかの物をコピーしていれば触らない）と、
+    /// 自動で保存したファイル。
+    fn discard(&self, copied: Option<u32>, file: Option<&str>) -> Res<()>;
     fn open_folder(&self, which: Folder) -> Res<()>;
     /// 画面を撮る（この窓を隠し、delay 秒待ってから写す）。撮れた物は窓が `MainView::take_shot` へ渡す。
     fn capture(&self, take: Take, delay: u64) -> Res<()>;

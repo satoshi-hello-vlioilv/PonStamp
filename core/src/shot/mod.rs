@@ -6,6 +6,8 @@
 
 pub mod doc;
 pub mod mark;
+pub mod secret;
+pub mod text;
 
 pub use doc::Doc;
 pub use mark::{Mark, Shape, Tool};
@@ -169,11 +171,6 @@ pub fn dpi_of_scale(scale: f32) -> u32 {
     (96.0 * scale).round().max(1.0) as u32
 }
 
-/// 保存する名前（キャプチャ_20261226_153012）。
-pub fn file_base(at: chrono::NaiveDateTime) -> String {
-    format!("キャプチャ_{}", at.format("%Y%m%d_%H%M%S"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,9 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn dpi_and_names() {
+    fn dpi_follows_the_scale() {
         assert_eq!((dpi_of_scale(1.0), dpi_of_scale(1.25), dpi_of_scale(1.5)), (96, 120, 144));
-        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap().and_hms_opt(9, 5, 3).unwrap();
-        assert_eq!(file_base(at), "キャプチャ_20261226_090503");
     }
 }

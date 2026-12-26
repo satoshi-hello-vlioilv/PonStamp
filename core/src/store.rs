@@ -7,6 +7,7 @@
 //! - 初めての起動で、前の形（Flask 版）の state.json を引き継ぐ（import_legacy）
 
 use crate::hotkey::{self, ACTIONS};
+use crate::naming;
 use crate::paths::{read_json, write_json};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -15,8 +16,19 @@ use std::sync::Mutex;
 /// 登録できる印の数の上限（トレイのメニューに並ぶので、多すぎないように）。
 const MAX_PRESETS: usize = 50;
 /// 画面が書いてよい設定のキー（ほかは断る。画面の不具合で state.json を壊さない）。
-const SETTINGS: &[&str] =
-    &["outputDir", "captureDir", "updateSource", "releaseFolder", "versionsFolder", "zoom", "hotkeyRegion", "hotkeyFull", "hotkeyRepeat"];
+const SETTINGS: &[&str] = &[
+    "outputDir",
+    "captureDir",
+    "updateSource",
+    "releaseFolder",
+    "versionsFolder",
+    "zoom",
+    "hotkeyRegion",
+    "hotkeyFull",
+    "hotkeyRepeat",
+    "captureName",
+    "autoSave",
+];
 /// 保存先のキーと、既定のフォルダ（電子印の保存先の隣）の名前。None は渡された既定そのもの。
 const FOLDERS: [(&str, Option<&str>); 2] = [("outputDir", None), ("captureDir", Some("画面キャプチャ"))];
 
@@ -56,8 +68,11 @@ impl Store {
                 o.insert(a.key.into(), json!(a.default));
             }
         }
-        if !o.get("updateSource").is_some_and(Value::is_string) {
-            o.insert("updateSource".into(), json!(""));
+        // 撮った画像の名前の決まり・撮ったら自動で保存するか（"on" か空。初めは切: 見せたくない物が、知らない間に残らないように）
+        for (k, first) in [("updateSource", ""), ("captureName", naming::DEFAULT), ("autoSave", "")] {
+            if !o.get(k).is_some_and(Value::is_string) {
+                o.insert(k.into(), json!(first));
+            }
         }
         st
     }
@@ -113,6 +128,9 @@ impl Store {
                     return Err("保存先が空です".into());
                 }
                 std::fs::create_dir_all(&s).map_err(|e| format!("保存先のフォルダを作れません（{s}）: {e}"))?;
+            }
+            if k == "captureName" {
+                naming::Rule::parse(&s)?;
             }
             // 置き場に作るフォルダの名前（空なら既定）: 1 つの名前だけ（区切り・Windows で使えない字・「.」で始まる名前は断る）
             if (k == "releaseFolder" || k == "versionsFolder") && !s.is_empty() && !crate::release::folder_name_ok(&s) {
@@ -214,6 +232,9 @@ mod tests {
         assert!(set("hotkeyFull", "Ctrl+Shift+A").unwrap_err().contains("使っています"));
         assert_eq!(set("hotkeyRegion", "").unwrap()["hotkeyRegion"], "", "空は「使わない」（既定に戻らない）");
         assert_eq!(set("hotkeyFull", "").unwrap()["hotkeyRegion"], "", "使わない物どうしは重なりにしない");
+        assert_eq!((st["captureName"].as_str(), st["autoSave"].as_str()), (Some(naming::DEFAULT), Some("")), "自動保存は初めは切");
+        assert_eq!(set("captureName", "手順_{連番}").unwrap()["captureName"], "手順_{連番}");
+        assert!(set("captureName", "a/b").is_err(), "使えない名前の決まりは断る");
         let _ = std::fs::remove_dir_all(&d);
     }
 

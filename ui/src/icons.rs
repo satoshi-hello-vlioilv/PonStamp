@@ -18,6 +18,7 @@ icon_assets!(
         Grid3x3,
         Highlighter,
         Clock,
+        FolderOpen,
         House,
         ListOrdered,
         Monitor,

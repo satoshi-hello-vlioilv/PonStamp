@@ -27,11 +27,18 @@ impl Render for Toast {
 /// 知らせを出す（前の知らせは、出たままでも重ねて出す。短い間に消える）。
 pub fn show(cx: &mut App, text: &str) {
     let text: SharedString = text.to_string().into();
-    popup(cx, (380.0, 64.0), Duration::from_millis(2200), move |_| Toast { text });
+    popup(cx, (380.0, 64.0), move |window, cx| {
+        cx.spawn_in(window, async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(2200)).await;
+            let _ = cx.update(|window, _| window.remove_window());
+        })
+        .detach();
+        Toast { text }
+    });
 }
 
-/// 右下に、枠の無い小さな窓を出す（いま使っているアプリから手を奪わない）。
-pub fn popup<V: Render>(cx: &mut App, (w, h): (f32, f32), time: Duration, view: impl FnOnce(&mut Context<V>) -> V + 'static) {
+/// 右下に、枠の無い小さな窓を出す（いま使っているアプリから手を奪わない。閉じるのは、中の物がする）。
+pub fn popup<V: Render>(cx: &mut App, (w, h): (f32, f32), view: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static) {
     let origin = cx
         .primary_display()
         .map(|d| {
@@ -39,6 +46,7 @@ pub fn popup<V: Render>(cx: &mut App, (w, h): (f32, f32), time: Duration, view: 
             point(b.origin.x + b.size.width - px(w + 16.0), b.origin.y + b.size.height - px(h + 64.0))
         })
         .unwrap_or_else(|| point(px(100.), px(100.)));
+    // 開けなくても、撮った物は並びとクリップボードにある
     let opened = cx.open_window(
         WindowOptions {
             titlebar: None,
@@ -50,13 +58,8 @@ pub fn popup<V: Render>(cx: &mut App, (w, h): (f32, f32), time: Duration, view: 
             is_minimizable: false,
             ..Default::default()
         },
-        move |_, cx| cx.new(view),
+        move |window, cx| cx.new(|cx| view(window, cx)),
     );
-    cx.spawn(async move |cx| {
-        if let Ok(win) = opened.await {
-            cx.background_executor().timer(time).await;
-            let _ = cx.update_window(win.into(), |_, window, _| window.remove_window());
-        }
-    })
-    .detach();
+    // 開き終えるまで待つ（待たないと、開くのをやめてしまう）
+    cx.spawn(async move |_| opened.await.is_ok()).detach();
 }

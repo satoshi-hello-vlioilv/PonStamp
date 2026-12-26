@@ -2,6 +2,7 @@
 //!
 //! どれも `Stateful<Div>`・`Div` を返すので、呼ぶ側が `.on_click(…)`・`.tooltip(…)` などを足す。
 
+use crate::icons::{icon, Ic};
 use crate::theme::{fs, pal, u};
 use gpui::prelude::*;
 use gpui::{
@@ -135,6 +136,27 @@ pub fn switch_in(id: impl Into<ElementId>, on: bool, can: bool, tones: (u32, u32
         .when(!can, |d| d.opacity(0.4))
         .when(can, |d| d.cursor_pointer())
         .child(div().size(u(18.)).rounded_full().bg(rgb(pal::ON_FILL)))
+}
+
+/// 入れる・外すを、いくつでも選べる札（四角いチェックつき）。
+pub fn tick(id: impl Into<ElementId>, text: &'static str, on: bool) -> Stateful<Div> {
+    let line = rgb(if on { pal::ACCENT } else { pal::CHIP_LINE });
+    let mark = div().flex().flex_none().items_center().justify_center().size(u(16.)).rounded(u(4.)).border_1().border_color(line);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(6.))
+        .px(u(12.))
+        .h(u(28.))
+        .rounded(u(7.))
+        .border_1()
+        .border_color(rgb(if on { pal::ACCENT } else { pal::LINE }))
+        .text_size(u(fs::SM))
+        .cursor_pointer()
+        .child(mark.when(on, |d| d.bg(rgb(pal::ACCENT)).child(icon(Ic::Check, 12.0, pal::ON_FILL))))
+        .child(div().when(on, |d| d.font_weight(FontWeight::BOLD)).child(text))
 }
 
 /// 状態の札（丸い小さな札。色は字・地の組）。
