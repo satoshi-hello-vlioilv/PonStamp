@@ -10,6 +10,7 @@ use crate::{locate::log, Ctx};
 use gpui::{App, AsyncApp};
 use ps_core::install;
 use ps_core::stamp::{export_png, Kind, Settings};
+use ps_ui::api::{Folder, Take};
 use ps_ui::on_main;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -58,6 +59,19 @@ async fn wait_toast(cx: &mut AsyncApp, want: fn(&str) -> bool) -> (String, bool)
     toast.unwrap_or_default()
 }
 
+/// 撮った画像が n 枚になるまで待つ（5 秒まで）。→ いまの枚数
+async fn wait_shots(cx: &mut AsyncApp, n: usize) -> usize {
+    let mut shots = 0;
+    for _ in 0..50 {
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+        shots = cx.update(|cx| on_main(cx, |me, cx| me.shot_count(cx))).unwrap_or(0);
+        if shots >= n {
+            break;
+        }
+    }
+    shots
+}
+
 /// 画面が出たあとに診断を始める（窓の糸で、確かめの合間に画面を動かす）。
 pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
     cx.spawn(async move |cx| {
@@ -90,7 +104,7 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
                 .background_executor()
                 .spawn(async move {
                     let png = export_png(&s)?;
-                    b.save_png(png, &name, 600)
+                    b.save_png(png, &name, 600, Folder::Stamp)
                 })
                 .await;
             match r {
@@ -128,7 +142,45 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
             after["presets"].as_array().map_or(0, Vec::len),
         );
         let _ = backend.save_presets(Value::Array(old));
-        // 5. 画面の止まりが無い
+        // 5. 画面を撮る: 写した物が真っ黒でない・ボタンと同じ道で撮ると、書き込みの画面に入り、保存できる
+        let shot = cx.background_executor().spawn(async { crate::screen::grab() }).await;
+        let info = match &shot {
+            Ok(all) => {
+                all.iter().map(|s| format!("{}×{}（{} 倍・窓 {}）", s.image.width(), s.image.height(), s.scale, s.windows.len())).collect()
+            }
+            Err(e) => vec![e.clone()],
+        };
+        let lit = shot.is_ok_and(|all| all.iter().any(|s| s.image.pixels().iter().any(|p| p.red() | p.green() | p.blue() != 0)));
+        run.check("画面を写せる", lit, info.join(" / "));
+        let problems = ctx.hotkey_problems.lock().unwrap().clone();
+        run.check("ショートカットキーが効く", problems.as_object().is_some_and(|p| p.is_empty()), problems);
+        let _ = backend.capture(Take::Full, 0);
+        let shots = wait_shots(cx, 1).await;
+        run.check("ボタンから撮ると、書き込みの画面に入る", shots == 1, format!("{shots} 枚"));
+        // コピーの知らせを待ってから保存する（同時に進めると、後から出た知らせが前の知らせを消す）
+        let (text, err) = wait_toast(cx, |t| t.contains("コピーしました。このまま")).await;
+        run.check("撮るとそのままコピーされる", text.contains("コピーしました") && !err, text);
+        cx.update(|cx| on_main(cx, |me, cx| me.save_shot(cx)));
+        let (text, err) = wait_toast(cx, |t| t.contains("保存しました")).await;
+        run.check("撮った画像を保存できる", text.contains("保存しました") && !err, text);
+        // 5b. キー・メニューと同じ道: 選ぶ幕が画面をぴったり覆い、全体を選ぶと撮れて、幕が片付く
+        crate::snap::begin(Take::Region, 0, false);
+        let mut veils = vec![];
+        for _ in 0..50 {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let now = cx.update(crate::snap::veil_sizes);
+            // 開いた直後は大きさが落ち着いていないので、同じ値が 2 回続くまで見る
+            if !now.is_empty() && now == veils {
+                break;
+            }
+            veils = now;
+        }
+        run.check("選ぶ幕が、画面をぴったり覆う", !veils.is_empty() && veils.iter().all(|(real, want)| real == want), format!("{veils:?}"));
+        cx.update(|cx| crate::snap::type_on_veil("f", cx));
+        let shots = wait_shots(cx, 2).await;
+        let left = cx.update(crate::snap::veil_sizes).len();
+        run.check("キーから撮れて、幕が片付く", shots == 2 && left == 0, format!("{shots} 枚・残った幕 {left}"));
+        // 6. 画面の止まりが無い
         let panics = PANICS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         run.check("画面のエラーが無い", panics.is_empty(), panics.join(" / "));
         let ok = run.results.iter().all(|r| r["ok"] == true);

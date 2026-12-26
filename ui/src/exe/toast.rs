@@ -1,4 +1,4 @@
-//! 画面の右下に出す小さな知らせ（窓が隠れていても見える。2.2 秒で消える）。窓とは別の、枠の無い小さな窓。
+//! 画面の右下に出す小さな窓（窓が隠れていても見える。決めた時間で消える）: 字だけの知らせと、撮り終えた札（snap.rs）。
 
 use gpui::prelude::*;
 use gpui::{div, point, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds, WindowKind, WindowOptions};
@@ -26,7 +26,12 @@ impl Render for Toast {
 
 /// 知らせを出す（前の知らせは、出たままでも重ねて出す。短い間に消える）。
 pub fn show(cx: &mut App, text: &str) {
-    let (w, h) = (380.0_f32, 64.0_f32);
+    let text: SharedString = text.to_string().into();
+    popup(cx, (380.0, 64.0), Duration::from_millis(2200), move |_| Toast { text });
+}
+
+/// 右下に、枠の無い小さな窓を出す（いま使っているアプリから手を奪わない）。
+pub fn popup<V: Render>(cx: &mut App, (w, h): (f32, f32), time: Duration, view: impl FnOnce(&mut Context<V>) -> V + 'static) {
     let origin = cx
         .primary_display()
         .map(|d| {
@@ -34,7 +39,6 @@ pub fn show(cx: &mut App, text: &str) {
             point(b.origin.x + b.size.width - px(w + 16.0), b.origin.y + b.size.height - px(h + 64.0))
         })
         .unwrap_or_else(|| point(px(100.), px(100.)));
-    let text: SharedString = text.to_string().into();
     let opened = cx.open_window(
         WindowOptions {
             titlebar: None,
@@ -46,11 +50,11 @@ pub fn show(cx: &mut App, text: &str) {
             is_minimizable: false,
             ..Default::default()
         },
-        move |_, cx| cx.new(|_| Toast { text }),
+        move |_, cx| cx.new(view),
     );
     cx.spawn(async move |cx| {
         if let Ok(win) = opened.await {
-            cx.background_executor().timer(Duration::from_millis(2200)).await;
+            cx.background_executor().timer(time).await;
             let _ = cx.update_window(win.into(), |_, window, _| window.remove_window());
         }
     })

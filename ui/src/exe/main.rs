@@ -1,8 +1,8 @@
-//! PonStamp（電子印メーカー）の窓（GPUI）。設計は docs/DESIGN.md。
+//! PonStamp（画面キャプチャと電子印）の窓（GPUI）。設計は docs/DESIGN.md。
 //!
 //! 役割の分け方:
 //!   - 画面（ps_ui。GPUI で描く）: 印を描く・設定を選ぶ。窓へは `Backend` の口だけで話す
-//!   - この exe: 窓・通知領域の常駐・1 つだけ起動・保存（解像度つき PNG）・クリップボード・Windows 起動時の常駐・
+//!   - この exe: 窓・通知領域の常駐・1 つだけ起動・画面を撮る（screen・hotkeys・snap）・保存（解像度つき PNG）・クリップボード・Windows 起動時の常駐・
 //!     ショートカット・右クリックのメニュー・配布と更新・自己診断
 //!
 //! 起動の流れ（LotScope と同じ形。update.rs）:
@@ -14,12 +14,15 @@
 mod autostart;
 mod backend;
 mod clip;
+mod hotkeys;
 mod lnk;
 mod locate;
 mod proc;
+mod screen;
 mod selftest;
 mod shellmenu;
 mod single;
+mod snap;
 mod toast;
 mod tray;
 mod updater;
@@ -29,8 +32,10 @@ use gpui::{px, size, App, AppContext as _, AsyncApp, Bounds, TitlebarOptions, Wi
 use locate::log;
 use ps_core::brand::{brand, version};
 use ps_core::paths::Paths;
+use ps_core::shot::Screen;
 use ps_core::store::Store;
 use ps_core::{distribute, install, update};
+use ps_ui::api::{Folder, Take};
 use ps_ui::on_main;
 use ps_ui::shell::MIN_VIEW;
 use serde_json::{json, Value};
@@ -48,9 +53,6 @@ const QUIT_DELAY: Duration = Duration::from_millis(150);
 const HANDED_PATIENCE: Duration = Duration::from_secs(15);
 /// 窓の見回りの間（裏の糸・通知領域・2 つ目の窓からの頼みを、窓の糸で受ける）。
 const TICK: Duration = Duration::from_millis(100);
-/// 通知領域・窓の絵（作るとき build.rs が app/stamp.ico の中の 256px の PNG を取り出す）。
-#[cfg(windows)]
-const ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
 
 /// 窓の糸へ頼む物（裏の糸・通知領域・2 つ目の窓から）。
 pub enum Cmd {
@@ -61,6 +63,14 @@ pub enum Cmd {
     /// 画面の右下に小さな知らせ
     Toast(String),
     Quit,
+    /// 撮る間、窓をどける（知らせは出さない）
+    Away,
+    /// 画面を写し終えた（inside: この窓のボタンから撮った）
+    Grabbed {
+        take: Take,
+        inside: bool,
+        screens: Result<Vec<Screen>, String>,
+    },
     /// 登録した印をコピーする（"last" か番号）
     Copy(String),
     /// 更新の状態が変わった
@@ -95,6 +105,8 @@ pub struct Ctx {
     /// 起動のときの知らせ（写せなかった・取り込めなかった等）。画面が出す
     pub notes: Mutex<Vec<String>>,
     pub selftest: Option<PathBuf>,
+    /// 効かなかったショートカットキー（設定のキー → 理由）
+    pub hotkey_problems: Mutex<Value>,
     /// 右クリックのメニューから起こされたとき、画面が出たらコピーする印（--copy <番号 | last>）
     pub pending_copy: Mutex<Option<String>>,
 }
@@ -109,8 +121,9 @@ impl Ctx {
         }
     }
 
-    pub fn output_dir(&self) -> PathBuf {
-        PathBuf::from(self.store.load()["outputDir"].as_str().unwrap_or(""))
+    /// 保存先（電子印・画面キャプチャ）。
+    pub fn folder(&self, which: Folder) -> PathBuf {
+        PathBuf::from(self.store.load()[which.key()].as_str().unwrap_or(""))
     }
 
     /// 置き場に作るフォルダの名前（設定の「アプリのフォルダ」「版を置くフォルダ」。空なら既定）。
@@ -138,6 +151,17 @@ impl Ctx {
         let rows = shellmenu::entries(&self.entry_exe(), st["last"].is_object(), &tray::preset_names(&st), tray::PRESETS_IN_MENU);
         if let Err(e) = shellmenu::sync(&brand().name, shortcut_icon(&self.paths), &rows) {
             log(&format!("MENU {e}"));
+        }
+    }
+
+    /// ショートカットキーを、いまの設定で届け出る（pause なら休ませる）。
+    pub fn apply_hotkeys(&self, pause: bool) {
+        let problems = hotkeys::apply(&self.store.load(), pause);
+        if !pause {
+            for e in problems.as_object().into_iter().flatten().filter_map(|(_, e)| e.as_str()) {
+                log(&format!("HOTKEY {e}"));
+            }
+            *self.hotkey_problems.lock().unwrap() = problems;
         }
     }
 
@@ -424,6 +448,10 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                             toast::show(cx, "通知領域（右下の ^ の中）で動いています。終了は右クリックから");
                         }
                     }
+                    Cmd::Away => {
+                        let _ = cx.update_window(win, |_, window, _| winctl::hide(window));
+                    }
+                    Cmd::Grabbed { take, inside, screens } => snap::grabbed(win, take, inside, screens, cx),
                     Cmd::Toast(t) => toast::show(cx, &t),
                     Cmd::Quit => {
                         log("EXIT 終了");
@@ -538,6 +566,7 @@ fn main() {
         version: current,
         notes: Mutex::new(notes),
         selftest,
+        hotkey_problems: Mutex::new(json!({})),
         pending_copy: Mutex::new(copy_arg()),
     });
     if start(&ctx) {
@@ -548,6 +577,7 @@ fn main() {
     // 更新の状態が変わったら、画面へ知らせ、通知領域のメニューを作り直す
     ctx.updater.listen(|st| send(Cmd::Update(st.clone())));
     ctx.sync_shell_menu();
+    ctx.apply_hotkeys(false);
     if ctx.selftest.is_some() {
         selftest::arm(ctx.clone());
     }

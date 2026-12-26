@@ -5477,7 +5477,7 @@ dependencies = [
 
 [[package]]
 name = "ponstamp-ui"
-version = "2.0.2"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "embed-resource",
@@ -5699,6 +5699,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tiny-skia",
  "zip",
 ]
 

@@ -1,5 +1,6 @@
 //! 重ねて出す窓（更新履歴・貼り付けの大きさの確かめ・登録名）と、それを載せる幕。設定の窓の中身は settings.rs。
 
+use crate::api::Folder;
 use crate::settings::ver_text;
 use crate::shell::{Dialog, MainView};
 use crate::theme::{fs, pal, u};
@@ -137,7 +138,7 @@ impl MainView {
 
     fn save_ruler(&mut self, cx: &mut Context<Self>) {
         let dpi = self.s.dpi;
-        self.save_out(move || ruler::export_png(dpi), dpi, format!("ものさし_{RULER_MM:.0}mm_{dpi}dpi"), cx);
+        self.save_out(move || ruler::export_png(dpi), dpi, format!("ものさし_{RULER_MM:.0}mm_{dpi}dpi"), Folder::Stamp, cx);
     }
 
     fn name_body(&mut self, cx: &mut Context<Self>) -> AnyElement {

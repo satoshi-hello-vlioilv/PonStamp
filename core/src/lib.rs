@@ -3,6 +3,7 @@
 pub mod brand;
 pub mod distribute;
 pub mod files;
+pub mod hotkey;
 pub mod install;
 pub mod pack;
 pub mod paths;
@@ -10,6 +11,7 @@ pub mod pngx;
 pub mod presets;
 pub mod release;
 pub mod ruler;
+pub mod shot;
 pub mod stamp;
 pub mod store;
 pub mod update;

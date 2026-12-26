@@ -10,9 +10,11 @@
 //! cargo tools score <採点.json>                 改良案の採点の合計と判定
 //! cargo tools wincheck                         窓（ui/）を Windows 向けに clippy（Windows だけのコードの型と lint）
 //! cargo tools selftest <結果.json>              自己診断の結果を読む（すべて通れば 0）
+//! cargo tools icon [--sheet <見本.png>]          アイコン app/stamp.ico を描き直す（--sheet で大きさを並べた見本も）
 //! ```
 
 mod bundle;
+mod icon;
 mod release;
 mod repo;
 mod score;
@@ -25,7 +27,7 @@ use std::process::ExitCode;
 
 const USAGE: &str =
     "使い方: cargo tools <brand 項目 | version | build --exe E --out D | notes --release R | release [--release|--amend] | \
-                     verify --exe E [--work D] [--keep] | score F | wincheck | selftest F>";
+                     verify --exe E [--work D] [--keep] | score F | icon [--sheet P] | wincheck | selftest F>";
 
 /// `--名前 値` の値（無ければ None）
 fn opt(args: &[String], name: &str) -> Option<PathBuf> {
@@ -80,6 +82,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             let file = PathBuf::from(rest.first().ok_or(USAGE)?);
             println!("{}", score::report(&file, &repo::read_json(&file)?)?);
         }
+        Some("icon") => icon::write(&repo.join("app/stamp.ico"), opt(rest, "--sheet").as_deref())?,
         Some("wincheck") => {
             let code = wincheck::run(&repo)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));

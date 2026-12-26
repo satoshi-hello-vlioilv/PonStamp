@@ -16,10 +16,15 @@ pub mod pal {
     pub const CHIP_LINE: u32 = 0xc9ced6;
     // 字
     pub const TEXT: u32 = 0x1d2330;
-    pub const MUTED: u32 = 0x667085;
+    pub const MUTED: u32 = 0x5c667a;
     // 主の色（印の朱）と、押せる所・つまみ・入力の枠（青）
     pub const ACCENT: u32 = 0xc8323a;
     pub const ACCENT_HOVER: u32 = 0xb02a32;
+    // 選んでいる札の薄い地（朱）
+    pub const ACCENT_SOFT: u32 = 0xfbecec;
+    // 道具の色（画面キャプチャ。電子印は朱）と薄い地
+    pub const CAPTURE: u32 = 0x0f6f78;
+    pub const CAPTURE_SOFT: u32 = 0xe3f1f2;
     pub const FOCUS: u32 = 0x2f6feb;
     // うまくいっている印（緑）
     pub const GOOD: u32 = 0x1a7f4b;
@@ -32,6 +37,9 @@ pub mod pal {
     // 透けた色（重ねて出す窓の後ろの幕・切り替えの札に指を乗せた地）
     pub const VEIL: u32 = 0x1d233066;
     pub const SEG_HOVER: u32 = 0xffffff88;
+    // 撮る所を選ぶ幕（選んでいない所の暗がり・選んだ所の枠）
+    pub const SHADE: u32 = 0x0b0f1799;
+    pub const PICK: u32 = 0x3fd0dc;
     // 印の地（白紙と、透明を示す市松）
     pub const PAPER: u32 = 0xffffff;
     pub const CK1: u32 = 0xe9ecf0;

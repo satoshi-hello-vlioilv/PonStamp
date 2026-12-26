@@ -1,13 +1,14 @@
-//! 設定の窓: 保存とコピー・起動・更新・配布（配る人向け）・このアプリについて。
+//! 設定の窓: 画面キャプチャ（ショートカットキー・保存先）・電子印（保存先・解像度）・起動・更新・配布（配る人向け）・このアプリについて。
 //! 窓（exe）とは `Backend` だけで話す。
 
-use crate::api::strings;
+use crate::api::{strings, Folder};
 use crate::shell::{Dialog, MainView};
 use crate::theme::{fs, mono_font, pal, u};
-use crate::widgets::{btn_primary_small, btn_small, hint, tip};
+use crate::widgets::{btn_primary_small, btn_quiet, btn_small, hint, keycap, tip};
 use gpui::prelude::*;
-use gpui::{div, rgb, AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window};
-use gpui_component::input::{Input, InputEvent};
+use gpui::{div, rgb, AnyElement, Context, Entity, FontWeight, IntoElement, KeyDownEvent, PathPromptOptions, Window};
+use gpui_component::input::{Input, InputEvent, InputState};
+use ps_core::hotkey::{Action, Hotkey, ACTIONS};
 use ps_core::release::newer;
 use ps_core::stamp::settings::DPIS;
 use serde_json::{json, Value};
@@ -81,7 +82,7 @@ fn row(name: &str, ctl: Vec<AnyElement>) -> AnyElement {
         .flex()
         .items_start()
         .gap(u(12.))
-        .child(div().flex_none().w(u(110.)).pt(u(6.)).text_size(u(fs::SM)).text_color(rgb(pal::MUTED)).child(name.to_string()))
+        .child(div().flex_none().w(u(150.)).pt(u(6.)).text_size(u(fs::SM)).text_color(rgb(pal::MUTED)).child(name.to_string()))
         .child(div().flex().flex_col().flex_1().min_w_0().gap(u(6.)).children(ctl))
         .into_any_element()
 }
@@ -101,6 +102,7 @@ impl MainView {
         let get = |k: &str| self.st[k].as_str().unwrap_or("").to_string();
         for (input, v) in [
             (self.in_out.clone(), get("outputDir")),
+            (self.in_capture.clone(), get("captureDir")),
             (self.in_source.clone(), get("updateSource")),
             (self.in_relf.clone(), get("releaseFolder")),
             (self.in_verf.clone(), get("versionsFolder")),
@@ -111,13 +113,50 @@ impl MainView {
         }
     }
 
+    /// 保存先の入力欄。
+    fn folder_input(&self, which: Folder) -> Entity<InputState> {
+        match which {
+            Folder::Stamp => self.in_out.clone(),
+            Folder::Capture => self.in_capture.clone(),
+        }
+    }
+
     /// 保存先の入力が確定したとき。
-    pub(crate) fn commit_out(&mut self, cx: &mut Context<Self>) {
-        let v = self.in_out.read(cx).value().to_string();
-        if v == self.st["outputDir"].as_str().unwrap_or("") {
+    fn commit_folder(&mut self, which: Folder, cx: &mut Context<Self>) {
+        let v = self.folder_input(which).read(cx).value().to_string();
+        if v == self.st[which.key()].as_str().unwrap_or("") {
             return;
         }
-        self.put_settings([("outputDir", v)], "保存先を変えました", |_, _| {}, cx);
+        self.put_settings([(which.key(), v)], "保存先を変えました", |_, _| {}, cx);
+    }
+
+    // ---------- ショートカットキー
+
+    /// 新しい組み合わせを打ち始める・やめる。打つ間は、いまのキーを休ませる。
+    pub(crate) fn record_hotkey(&mut self, which: Option<&'static str>, cx: &mut Context<Self>) {
+        self.recording = which;
+        let on = which.is_some();
+        self.act(cx, move |b| b.pause_hotkeys(on), |_, (), _| {});
+        cx.notify();
+    }
+
+    /// 打たれたキーを、その事のショートカットキーにする（Esc でやめる。使えない組み合わせなら理由を言って、打ち直しを待つ）。
+    pub(crate) fn record_key(&mut self, which: &'static str, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let m = ev.keystroke.modifiers;
+        if ev.keystroke.key == "escape" {
+            return self.record_hotkey(None, cx);
+        }
+        match Hotkey::new(m.control, m.alt, m.shift, m.platform, &ev.keystroke.key) {
+            Ok(k) => {
+                self.record_hotkey(None, cx);
+                self.set_hotkey(which, k.to_string(), cx);
+            }
+            Err(e) => self.say(e, true, cx),
+        }
+    }
+
+    fn set_hotkey(&mut self, which: &'static str, v: String, cx: &mut Context<Self>) {
+        self.put_settings([(which, v)], "ショートカットキーを変えました", |me, cx| me.sync_capture(cx), cx);
     }
 
     /// 設定を書き、窓が覚えた値を画面の控えに写して知らせる。
@@ -133,7 +172,7 @@ impl MainView {
             cx,
             move |b| b.set_settings(values.into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect()),
             move |me, r, cx| {
-                for k in keys {
+                for k in keys.into_iter().chain(["hotkeyProblems"]) {
                     me.st[k] = r[k].clone();
                 }
                 me.say(said, false, cx);
@@ -143,12 +182,14 @@ impl MainView {
     }
 
     pub(crate) fn bind_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.subscribe_in(&self.in_out, window, |this, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.commit_out(cx);
-            }
-        })
-        .detach();
+        for which in [Folder::Stamp, Folder::Capture] {
+            cx.subscribe_in(&self.folder_input(which), window, move |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_folder(which, cx);
+                }
+            })
+            .detach();
+        }
         cx.subscribe_in(&self.in_pname, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) && this.dialog == Dialog::Name {
                 this.confirm_name(window, cx);
@@ -158,13 +199,13 @@ impl MainView {
     }
 
     /// 「参照…」: 選んだフォルダを保存先の欄に入れ、打ち込んだときと同じ道で保存する。
-    fn pick_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_folder(&mut self, which: Folder, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(pick_one(true, "保存先のフォルダを選ぶ"));
         cx.spawn_in(window, async move |this, cx| {
             let Some(dir) = first_path(rx.await) else { return };
             this.update_in(cx, |me, window, cx| {
-                me.in_out.update(cx, |st, cx| st.set_value(dir.display().to_string(), window, cx));
-                me.commit_out(cx);
+                me.folder_input(which).update(cx, |st, cx| st.set_value(dir.display().to_string(), window, cx));
+                me.commit_folder(which, cx);
             })
             .ok();
         })
@@ -177,6 +218,7 @@ impl MainView {
             .flex_col()
             .gap(u(22.))
             .p(u(18.))
+            .child(self.set_capture(cx))
             .child(self.set_output(cx))
             .child(self.set_startup(cx))
             .child(self.set_update_sec(cx))
@@ -185,11 +227,76 @@ impl MainView {
             .into_any_element()
     }
 
-    // ---------- 保存とコピー
+    /// 保存先の行（打ち込む・選ぶ・開く）。
+    fn folder_row(&self, name: &str, which: Folder, cx: &mut Context<Self>) -> AnyElement {
+        let pick = btn_small(format!("btnPick-{}", which.key()), "参照…")
+            .on_click(cx.listener(move |this, _, window, cx| this.pick_folder(which, window, cx)));
+        let open =
+            btn_small(format!("btnOpen-{}", which.key()), "開く").on_click(cx.listener(move |this, _, _, cx| this.open_folder(which, cx)));
+        let input = div().flex_1().min_w(u(240.)).child(Input::new(&self.folder_input(which)));
+        row(name, vec![line(vec![input.into_any_element(), pick.into_any_element(), open.into_any_element()])])
+    }
+
+    // ---------- 画面キャプチャ
+    fn set_capture(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = ACTIONS.iter().map(|a| self.hotkey_row(a, cx)).collect();
+        rows.push(row(
+            "",
+            vec![hint("ほかのアプリを使っている間も効きます（通知領域に常駐している間）。押して、使いたいキーを打つと変わります。")
+                .into_any_element()],
+        ));
+        rows.push(self.folder_row("保存先", Folder::Capture, cx));
+        sec("画面キャプチャ", rows)
+    }
+
+    /// ショートカットキーの 1 行: 押すと打ち込みを待つ札・キーを外す・初めに戻す。
+    fn hotkey_row(&self, a: &'static Action, cx: &mut Context<Self>) -> AnyElement {
+        let now = self.st[a.key].as_str().unwrap_or("").to_string();
+        let rec = self.recording == Some(a.key);
+        let (id, off, changed) = (a.key, now.is_empty(), now != a.default);
+        let field = div()
+            .id(format!("{id}-field"))
+            .flex()
+            .items_center()
+            .w(u(256.))
+            .h(u(32.))
+            .px(u(10.))
+            .rounded(u(7.))
+            .border_1()
+            .border_color(rgb(if rec { pal::FOCUS } else { pal::LINE }))
+            .text_size(u(fs::SM))
+            .cursor_pointer()
+            .hover(|s| s.border_color(rgb(pal::MUTED)))
+            .tooltip(tip("押して、使いたいキーを打つ"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus.clone(), cx);
+                this.record_hotkey(if rec { None } else { Some(a.key) }, cx);
+            }))
+            .child(match (rec, off) {
+                (true, _) => div().text_color(rgb(pal::FOCUS)).child("キーを打ってください（Esc でやめる）"),
+                (_, true) => div().text_color(rgb(pal::MUTED)).child("なし（押してキーを決める）"),
+                _ => keycap(&now),
+            });
+        let mut ctl = vec![field.into_any_element()];
+        if !off {
+            let b = btn_small(format!("{id}-off"), "キーを外す")
+                .on_click(cx.listener(move |this, _, _, cx| this.set_hotkey(a.key, String::new(), cx)));
+            ctl.push(b.into_any_element());
+        }
+        if changed {
+            let b = btn_quiet(format!("{id}-reset"), format!("初めに戻す（{}）", a.default));
+            ctl.push(b.on_click(cx.listener(move |this, _, _, cx| this.set_hotkey(a.key, a.default.into(), cx))).into_any_element());
+        }
+        let mut lines = vec![line(ctl)];
+        if let Some(e) = self.st["hotkeyProblems"][a.key].as_str() {
+            lines.push(div().text_size(u(fs::XS)).text_color(rgb(pal::ACCENT)).child(format!("! {e}")).into_any_element());
+        }
+        row(a.label, lines)
+    }
+
+    // ---------- 電子印
     fn set_output(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let dpi = self.s.dpi;
-        let pick = btn_small("btnPick", "参照…").on_click(cx.listener(|this, _, window, cx| this.pick_out(window, cx)));
-        let open = btn_small("btnOpen", "開く").on_click(cx.listener(|this, _, _, cx| this.open_folder(cx)));
         let dpis = div().flex().gap(u(4.)).children(DPIS.iter().map(|(v, note)| {
             let v = *v;
             let on = dpi == v;
@@ -214,9 +321,9 @@ impl MainView {
                 .child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(*note))
         }));
         sec(
-            "保存とコピー",
+            "電子印",
             vec![
-                row("PNG の保存先", vec![line(vec![div().flex_1().min_w(u(240.)).child(Input::new(&self.in_out)).into_any_element(), pick.into_any_element(), open.into_any_element()])]),
+                self.folder_row("保存先", Folder::Stamp, cx),
                 row(
                     "解像度",
                     vec![dpis.into_any_element(), hint("貼り付け先では、どの解像度でも決めた大きさ（mm）で貼られます。高いほど拡大してもきれいで、ファイルは大きくなります。").into_any_element()],

@@ -294,11 +294,11 @@ impl MainView {
                 let hex = u32::from_str_radix(v.trim_start_matches('#'), 16).unwrap_or(0);
                 div()
                     .id(format!("color-{v}"))
-                    .size(u(30.))
+                    .p(u(3.))
                     .rounded_full()
-                    .bg(rgb(hex))
                     .border_2()
-                    .border_color(rgb(if on { pal::TEXT } else { pal::PANEL }))
+                    .border_color(if on { rgb(pal::FOCUS).into() } else { gpui::transparent_black() })
+                    .child(div().size(u(22.)).rounded_full().bg(rgb(hex)))
                     .cursor_pointer()
                     .tooltip(tip(*name))
                     .on_click(cx.listener(move |this, _, window, cx| {

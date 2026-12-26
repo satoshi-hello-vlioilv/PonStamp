@@ -1,5 +1,6 @@
 //! 印とコピー（印・寸法・地・コピーの行は 1 本の縦の並び）と、その右の「大きさと風合い」の札（スライダーはここだけ）。
 
+use crate::api::Folder;
 use crate::shell::{Dialog, MainView, Metrics, SL_BOLD, SL_BORDER, SL_KASURE, SL_SIZE, SL_TEXT, SL_TILT};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn, btn_primary, btn_small, hint, tip};
@@ -118,7 +119,7 @@ impl MainView {
                     .child(
                         btn("btnFolder", if narrow { "フォルダ" } else { "保存フォルダ" })
                             .when(narrow, small)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.open_folder(Folder::Stamp, cx))),
                     ),
             )
             .child(div().w_full().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).text_center().child(if wide {

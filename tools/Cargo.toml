@@ -15,6 +15,8 @@ ps_core = { package = "ps-core", path = "../core" }
 serde_json = "1"
 serde = "1"
 sha2 = "0.10"
+# アイコン（app/stamp.ico）を描く（core と同じ版・同じ設定）
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
 
 [dev-dependencies]
 zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -9,17 +9,67 @@ use std::sync::Arc;
 
 pub type Res<T> = Result<T, String>;
 
+/// 画面の撮り方（番号は `ps_core::hotkey::ACTIONS` の並びと同じ）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Take {
+    /// 引いて範囲を選ぶ・押して窓を選ぶ
+    Region,
+    /// 指のある画面の全体（選ばない）
+    Full,
+    /// 前に撮った範囲と同じ所
+    Repeat,
+}
+
+impl Take {
+    pub const ALL: [Take; 3] = [Take::Region, Take::Full, Take::Repeat];
+
+    /// 言葉と、設定のキー。
+    pub fn action(self) -> &'static ps_core::hotkey::Action {
+        &ps_core::hotkey::ACTIONS[self as usize]
+    }
+
+    /// 呼び出しの名前（通知領域のメニューの行）。
+    pub fn key(self) -> &'static str {
+        ["region", "full", "repeat"][self as usize]
+    }
+
+    pub fn of_key(key: &str) -> Option<Take> {
+        Take::ALL.into_iter().find(|t| t.key() == key)
+    }
+}
+
+/// 保存先（電子印と画面キャプチャで分ける）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folder {
+    Stamp,
+    Capture,
+}
+
+impl Folder {
+    /// 設定のキー。
+    pub fn key(self) -> &'static str {
+        match self {
+            Folder::Stamp => "outputDir",
+            Folder::Capture => "captureDir",
+        }
+    }
+}
+
 pub trait Backend: Send + Sync + 'static {
     /// 起動のときに画面が読む物（設定・登録した印・アプリの様子）。
     fn load(&self) -> Value;
     fn save_last(&self, value: Value) -> Res<()>;
     fn save_presets(&self, value: Value) -> Res<()>;
     fn set_settings(&self, patch: Map<String, Value>) -> Res<Value>;
-    /// 印を PNG で保存する（PNG は解像度つき）。→ 保存したファイルの場所
-    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32) -> Res<String>;
-    /// 印をクリップボードへ。→ 窓が置いたか（false なら画面が自分の仕組みで置く）
+    /// PNG で保存する（PNG は解像度つき）。→ 保存したファイルの場所
+    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32, to: Folder) -> Res<String>;
+    /// 画像をクリップボードへ。→ 窓が置いたか（false なら画面が自分の仕組みで置く）
     fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<bool>;
-    fn open_folder(&self) -> Res<()>;
+    fn open_folder(&self, which: Folder) -> Res<()>;
+    /// 画面を撮る（この窓を隠し、delay 秒待ってから写す）。撮れた物は窓が `MainView::take_shot` へ渡す。
+    fn capture(&self, take: Take, delay: u64) -> Res<()>;
+    /// ショートカットキーを休ませる（設定で新しい組み合わせを打つ間、押したキーが撮影に取られないように）。
+    fn pause_hotkeys(&self, pause: bool) -> Res<()>;
     fn set_autostart(&self, on: bool) -> Res<Value>;
     fn update_check(&self) -> Res<()>;
     fn update_apply(&self) -> Res<()>;
@@ -53,4 +103,18 @@ pub fn run<T: Send + 'static>(cx: &App, f: impl FnOnce(&dyn Backend) -> T + Send
 /// 窓の答えの、文の並び（文でない物は飛ばす。無ければ空）。
 pub fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_match_the_hotkey_actions() {
+        assert_eq!(Take::ALL.len(), ps_core::hotkey::ACTIONS.len());
+        assert_eq!(Take::ALL.map(|t| t.action().key), ["hotkeyRegion", "hotkeyFull", "hotkeyRepeat"]);
+        for t in Take::ALL {
+            assert_eq!(Take::of_key(t.key()), Some(t));
+        }
+    }
 }

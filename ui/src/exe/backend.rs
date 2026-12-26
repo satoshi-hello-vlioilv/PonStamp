@@ -2,10 +2,11 @@
 //!
 //! 置き場・保存先に触る重い物（共有・BOX は遅い）は、画面が裏の糸から呼ぶ。失敗は利用者に見せる日本語の文で返す。
 
-use crate::{autostart, clip, lnk, send, Cmd, Ctx};
+use crate::{autostart, clip, lnk, send, snap, Cmd, Ctx};
 use ps_core::brand::brand;
+use ps_core::hotkey::ACTIONS;
 use ps_core::{files, install, pngx};
-use ps_ui::api::{Backend, Res};
+use ps_ui::api::{Backend, Folder, Res, Take};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
@@ -20,8 +21,8 @@ impl Real {
 }
 
 /// 保存先のフォルダを OS の既定で開く（無ければ作る）。画面のボタンと通知領域のメニューが使う。
-pub fn open_output(ctx: &Ctx) -> Result<(), String> {
-    let dir = ctx.output_dir();
+pub fn open_folder(ctx: &Ctx, which: Folder) -> Result<(), String> {
+    let dir = ctx.folder(which);
     std::fs::create_dir_all(&dir).map_err(|e| format!("保存先のフォルダを作れません（{}）: {e}", dir.display()))?;
     let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
     std::process::Command::new(opener).arg(&dir).spawn().map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", dir.display()))
@@ -44,6 +45,7 @@ impl Backend for Real {
         };
         st["update"] = ctx.updater.status();
         st["updateSourceUsed"] = json!(ctx.update_source());
+        st["hotkeyProblems"] = ctx.hotkey_problems.lock().unwrap().clone();
         st["notes"] = json!(ctx.notes.lock().unwrap().clone());
         st
     }
@@ -60,16 +62,21 @@ impl Backend for Real {
     }
 
     fn set_settings(&self, patch: Map<String, Value>) -> Res<Value> {
-        let st = self.ctx.store.set_settings(&patch)?;
+        let mut st = self.ctx.store.set_settings(&patch)?;
+        if ACTIONS.iter().any(|a| patch.contains_key(a.key)) {
+            self.ctx.apply_hotkeys(false);
+            send(Cmd::Refresh); // 通知領域のメニューのキーの字も直す
+        }
+        st["hotkeyProblems"] = self.ctx.hotkey_problems.lock().unwrap().clone();
         if patch.contains_key("updateSource") {
             self.ctx.updater.wake();
         }
         Ok(st)
     }
 
-    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32) -> Res<String> {
+    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32, to: Folder) -> Res<String> {
         let png = pngx::with_dpi(&png, dpi)?;
-        files::save(&self.ctx.output_dir(), name, &png).map(|p| p.display().to_string())
+        files::save(&self.ctx.folder(to), name, &png).map(|p| p.display().to_string())
     }
 
     fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<bool> {
@@ -81,8 +88,18 @@ impl Backend for Real {
         clip::put(&png, &dib)
     }
 
-    fn open_folder(&self) -> Res<()> {
-        open_output(&self.ctx)
+    fn open_folder(&self, which: Folder) -> Res<()> {
+        open_folder(&self.ctx, which)
+    }
+
+    fn capture(&self, take: Take, delay: u64) -> Res<()> {
+        snap::begin(take, delay, true);
+        Ok(())
+    }
+
+    fn pause_hotkeys(&self, pause: bool) -> Res<()> {
+        self.ctx.apply_hotkeys(pause);
+        Ok(())
     }
 
     fn set_autostart(&self, on: bool) -> Res<Value> {

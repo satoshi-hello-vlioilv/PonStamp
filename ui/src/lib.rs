@@ -2,16 +2,22 @@
 //!
 //! 窓（exe）と撮影の道具（examples/shoot.rs）が同じ画面を使う。
 //!   - theme: 色と文字の決まり
-//!   - shell: 画面の枠組みと状態（描く部分は panel・stage・rail・dialogs・settings）
+//!   - shell: 画面の枠組みと状態（home＝はじめの画面・電子印〈panel・stage・rail〉・capture＝画面キャプチャ・dialogs・settings）
+//!   - overlay・card: 窓とは別に出す物（撮る所を選ぶ幕・撮り終えた知らせの札）
 //!   - api: 窓への問い合わせの口（本物は exe、作り物は demo）
 
-/// 部品の絵の置き場（窓と撮影の道具が、アプリを作るときに渡す。無いと gpui-component の絵が描かれない）。
-pub use gpui_kit_assets::Assets;
+/// 部品の絵の置き場（窓と撮影の道具が、アプリを作るときに渡す。無いと絵が描かれない）。
+pub use icons::Assets;
 
 pub mod api;
+pub mod capture;
+pub mod card;
 pub mod demo;
 mod dialogs;
-mod imaging;
+mod home;
+pub mod icons;
+pub mod imaging;
+pub mod overlay;
 mod panel;
 mod rail;
 pub mod scenes;

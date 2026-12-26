@@ -220,3 +220,20 @@ pub fn menu_item(id: impl Into<ElementId>, text: impl Into<SharedString>, off: b
         }
     }
 }
+
+/// キーの組み合わせ（「Ctrl+Alt+S」をキーの形の札に分けて並べる）。
+pub fn keycap(keys: &str) -> Div {
+    div().flex().flex_none().items_center().gap(u(3.)).children(keys.split('+').map(|k| {
+        div()
+            .px(u(7.))
+            .py(u(1.))
+            .rounded(u(5.))
+            .border_1()
+            .border_color(rgb(pal::CHIP_LINE))
+            .bg(rgb(pal::PANEL))
+            .text_size(u(fs::XS))
+            .text_color(rgb(pal::TEXT))
+            .whitespace_nowrap()
+            .child(k.to_string())
+    }))
+}

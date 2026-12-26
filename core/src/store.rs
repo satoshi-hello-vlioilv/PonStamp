@@ -6,6 +6,7 @@
 //! - 1 つの錠の下で「読む → 当てる → 一時ファイル → 名前の付け替え」（途中で止まっても前か後のどちらか）
 //! - 初めての起動で、前の形（Flask 版）の state.json を引き継ぐ（import_legacy）
 
+use crate::hotkey::{self, ACTIONS};
 use crate::paths::{read_json, write_json};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -14,7 +15,10 @@ use std::sync::Mutex;
 /// 登録できる印の数の上限（トレイのメニューに並ぶので、多すぎないように）。
 const MAX_PRESETS: usize = 50;
 /// 画面が書いてよい設定のキー（ほかは断る。画面の不具合で state.json を壊さない）。
-const SETTINGS: &[&str] = &["outputDir", "updateSource", "releaseFolder", "versionsFolder", "zoom"];
+const SETTINGS: &[&str] =
+    &["outputDir", "captureDir", "updateSource", "releaseFolder", "versionsFolder", "zoom", "hotkeyRegion", "hotkeyFull", "hotkeyRepeat"];
+/// 保存先のキーと、既定のフォルダ（電子印の保存先の隣）の名前。None は渡された既定そのもの。
+const FOLDERS: [(&str, Option<&str>); 2] = [("outputDir", None), ("captureDir", Some("画面キャプチャ"))];
 
 pub struct Store {
     path: PathBuf,
@@ -40,8 +44,17 @@ impl Store {
             o.insert("presets".into(), json!([]));
         }
         o.entry("last").or_insert(Value::Null);
-        if !o.get("outputDir").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
-            o.insert("outputDir".into(), json!(self.default_out));
+        for (k, beside) in FOLDERS {
+            if !o.get(k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+                let dir = beside.map_or_else(|| self.default_out.clone(), |n| self.default_out.with_file_name(n));
+                o.insert(k.into(), json!(dir));
+            }
+        }
+        // ショートカットキー: 書いていなければ既定・空の文字は「使わない」
+        for a in &ACTIONS {
+            if !o.get(a.key).is_some_and(Value::is_string) {
+                o.insert(a.key.into(), json!(a.default));
+            }
         }
         if !o.get("updateSource").is_some_and(Value::is_string) {
             o.insert("updateSource".into(), json!(""));
@@ -91,8 +104,11 @@ impl Store {
         }
         let mut clean = Map::new();
         for (k, v) in patch {
-            let s = v.as_str().ok_or_else(|| format!("{k} は文字で渡してください"))?.trim().trim_matches('"').trim().to_string();
-            if k == "outputDir" {
+            let mut s = v.as_str().ok_or_else(|| format!("{k} は文字で渡してください"))?.trim().trim_matches('"').trim().to_string();
+            if ACTIONS.iter().any(|a| a.key == k) {
+                s = hotkey::normalize(&s)?;
+            }
+            if FOLDERS.iter().any(|(f, _)| f == k) {
                 if s.is_empty() {
                     return Err("保存先が空です".into());
                 }
@@ -108,6 +124,13 @@ impl Store {
         }
         self.update(|o| {
             o.extend(clean);
+            // 同じ組み合わせを 2 つの事には使えない
+            for (i, a) in ACTIONS.iter().enumerate() {
+                let key = o[a.key].as_str().unwrap_or("");
+                if let Some(b) = ACTIONS[..i].iter().find(|b| !key.is_empty() && o[b.key] == key) {
+                    return Err(format!("{key} は「{}」に使っています", b.label));
+                }
+            }
             Ok(())
         })
     }
@@ -175,6 +198,22 @@ mod tests {
         m.insert("versionsFolder".into(), json!(""));
         let st = s.set_settings(&m).unwrap();
         assert_eq!((st["releaseFolder"].as_str(), st["versionsFolder"].as_str()), (Some("電子印"), Some("")), "空は既定に戻す");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn capture_settings_have_defaults_and_refuse_double_use() {
+        let d = tmp("store-capture");
+        let s = Store::new(&d.join("state.json"), &d.join("Pictures").join("電子印"));
+        let st = s.load();
+        assert_eq!(st["captureDir"], json!(d.join("Pictures").join("画面キャプチャ")), "電子印とは別のフォルダ");
+        assert_eq!(st["hotkeyRegion"], "Ctrl+Alt+S");
+        let set = |k: &str, v: &str| s.set_settings(&Map::from_iter([(k.to_string(), json!(v))]));
+        assert_eq!(set("hotkeyRegion", "shift+ctrl+a").unwrap()["hotkeyRegion"], "Ctrl+Shift+A");
+        assert!(set("hotkeyRegion", "Ctrl+C").is_err(), "ほかのアプリの操作を奪う組み合わせは断る");
+        assert!(set("hotkeyFull", "Ctrl+Shift+A").unwrap_err().contains("使っています"));
+        assert_eq!(set("hotkeyRegion", "").unwrap()["hotkeyRegion"], "", "空は「使わない」（既定に戻らない）");
+        assert_eq!(set("hotkeyFull", "").unwrap()["hotkeyRegion"], "", "使わない物どうしは重なりにしない");
         let _ = std::fs::remove_dir_all(&d);
     }
 
