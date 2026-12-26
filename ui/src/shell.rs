@@ -11,12 +11,12 @@ use crate::icons::{icon, Ic};
 use crate::imaging::{self, Ground};
 use crate::settings::ver_text;
 use crate::theme::{self, fs, pal, u};
-use crate::widgets::{btn_primary_small, btn_quiet, btn_small, seg, seg_btn, tip};
+use crate::widgets::{btn_primary_small, btn_quiet, btn_small, seg, seg_btn, tip, toast_box};
 use gpui::prelude::*;
 use gpui::Focusable;
 use gpui::{
-    div, img, rgb, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent, RenderImage,
-    Task, Window,
+    div, img, rgb, AnyElement, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent,
+    RenderImage, Task, Window,
 };
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
@@ -39,7 +39,7 @@ pub const MIN_VIEW: (f32, f32) = (900.0, 620.0);
 const ZOOM_CAPPED: &str = "この窓の大きさでは、これより大きくできません（窓を広げると大きくできます）";
 
 /// 画面（見出しの帯で切り替える）。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Home,
     Stamp,
@@ -68,15 +68,37 @@ pub enum Dialog {
     Name,
 }
 
-/// 元に戻すための控え（登録した印の並び・呼び出した印・その控え）。
+/// 知らせの「元に戻す」で戻す物。
 #[derive(Clone)]
-pub struct Undo {
-    list: Vec<Preset>,
-    loaded: Option<usize>,
-    base: Option<Settings>,
+pub enum Undo {
+    /// 登録した印の並び・呼び出した印・その控え
+    Presets { list: Vec<Preset>, loaded: Option<usize>, base: Option<Box<Settings>> },
+    /// 並びから消した、撮った画像の枚数（控えは `CaptureView` が持つ）
+    Shots(usize),
 }
 
-/// 右下の知らせ。
+/// 元に戻せる知らせの段。ほかの知らせ（後から届く「コピーしました」など）に消されないよう、段を分けて上に積む。
+const UNDOABLE: usize = 1;
+
+/// 保存した知らせの字。フォルダの名とファイルの名だけを言う（全体の道は長く、知らせに収まらない。開くのは「保存フォルダ」）。
+pub(crate) fn saved_text(path: &str) -> String {
+    let mut names = path.rsplit(['\\', '/']);
+    let (file, folder) = (names.next().unwrap_or_default(), names.next().unwrap_or_default());
+    format!("「{folder}」フォルダに保存しました：{file}")
+}
+
+/// 知らせを出す所。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastPlace {
+    /// 画面の右下に重ねる
+    Corner,
+    /// 撮った画像の並びの中
+    Shots,
+    /// 画面キャプチャの、道具の決め事の行（コピー・保存のボタンのすぐ下）
+    Tools,
+}
+
+/// 知らせ。
 pub struct Toast {
     pub text: String,
     pub err: bool,
@@ -111,8 +133,9 @@ pub struct MainView {
     pub(crate) font_open: bool,
     pub(crate) more_open: bool,
     pub(crate) renaming: Option<usize>,
-    pub(crate) toast: Option<Toast>,
-    toast_task: Option<Task<()>>,
+    /// 知らせ（0: ふつう・`UNDOABLE`: 元に戻せる物）と、消す係
+    pub(crate) toasts: [Option<Toast>; 2],
+    toast_tasks: [Option<Task<()>>; 2],
     pub(crate) hidden_notes: HashSet<String>,
     /// 書式を自分で書く箱を出しているか（決まった形に無いときも出す）
     pub own_date: bool,
@@ -267,8 +290,8 @@ impl MainView {
             font_open: false,
             more_open: false,
             renaming: None,
-            toast: None,
-            toast_task: None,
+            toasts: Default::default(),
+            toast_tasks: Default::default(),
             hidden_notes: HashSet::new(),
             own_date: false,
             logo: imaging::logo(),
@@ -558,23 +581,25 @@ impl MainView {
     }
 
     fn say_with(&mut self, text: impl Into<String>, err: bool, undo: Option<Undo>, cx: &mut Context<Self>) {
-        let long = undo.is_some();
-        self.toast = Some(Toast { text: text.into(), err, undo });
-        let secs = if long {
-            8000
-        } else if err {
-            5000
-        } else {
-            2600
+        let (slot, secs) = match (&undo, err) {
+            (Some(_), _) => (UNDOABLE, 8000),
+            (None, true) => (0, 5000),
+            (None, false) => (0, 2600),
         };
-        self.toast_task = Some(cx.spawn(async move |this, cx| {
+        self.set_toast(slot, Some(Toast { text: text.into(), err, undo }), cx);
+        self.toast_tasks[slot] = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(secs)).await;
-            this.update(cx, |me, cx| {
-                me.toast = None;
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |me, cx| me.set_toast(slot, None, cx)).ok();
         }));
+    }
+
+    /// 知らせを替える。消した画像は、「元に戻す」が出ている間だけ持つ。
+    fn set_toast(&mut self, slot: usize, next: Option<Toast>, cx: &mut Context<Self>) {
+        let shots = |t: &Option<Toast>| t.as_ref().is_some_and(|t| matches!(t.undo, Some(Undo::Shots(_))));
+        if shots(&self.toasts[slot]) && !shots(&next) {
+            self.capture.update(cx, |v, cx| v.forget(cx));
+        }
+        self.toasts[slot] = next;
         cx.notify();
     }
 
@@ -631,15 +656,16 @@ impl MainView {
         to: Folder,
         cx: &mut Context<Self>,
     ) {
+        let shot = self.capture.read(cx).open_id().filter(|_| to == Folder::Capture);
         self.ask(
             cx,
             move |b| b.save_png(draw()?, &name, dpi, to),
             move |me, r, cx| match r {
                 Ok(path) => {
-                    if to == Folder::Capture {
-                        me.capture.update(cx, |v, cx| v.mark_saved(cx));
+                    if let Some(id) = shot {
+                        me.capture.update(cx, |v, cx| v.mark_saved(id, cx));
                     }
-                    me.say(format!("保存しました：{path}"), false, cx)
+                    me.say(saved_text(&path), false, cx)
                 }
                 Err(e) => me.say(format!("保存できませんでした：{e}"), true, cx),
             },
@@ -753,14 +779,15 @@ impl MainView {
 
     /// 撮った画像を保存し、窓が隠れていても分かるよう、窓の知らせで言う（右下の札から）。
     pub fn save_shot_aloud(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.capture.read(cx).doc().cloned() else { return };
+        let view = self.capture.read(cx);
+        let Some((doc, id)) = view.doc().cloned().zip(view.open_id()) else { return };
         let name = ps_core::shot::file_base(ps_core::fleet::now());
         self.ask(
             cx,
             move |b| b.save_png(doc.png()?, &name, doc.dpi(), Folder::Capture),
-            |me, r, cx| {
+            move |me, r, cx| {
                 if r.is_ok() {
-                    me.capture.update(cx, |v, cx| v.mark_saved(cx));
+                    me.capture.update(cx, |v, cx| v.mark_saved(id, cx));
                 }
                 let said = r.map_or_else(|e| format!("保存できませんでした：{e}"), |_| "「画面キャプチャ」フォルダに保存しました".into());
                 api(cx).0.notify(&said);
@@ -780,6 +807,22 @@ impl MainView {
         self.go(Page::Capture, window, cx);
     }
 
+    /// 開いている 1 枚を並びから消す（自己診断）。
+    pub fn remove_open_shot(&mut self, cx: &mut Context<Self>) {
+        self.capture.update(cx, |v, cx| {
+            if let Some(id) = v.open_id() {
+                v.remove(&[id], cx);
+            }
+        });
+    }
+
+    /// 出ている「元に戻す」を押す（自己診断）。
+    pub fn undo_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(u) = self.toasts[UNDOABLE].as_ref().and_then(|t| t.undo.clone()) {
+            self.undo(u, cx);
+        }
+    }
+
     /// 撮った枚数（自己診断）。
     pub fn shot_count(&self, cx: &gpui::App) -> usize {
         self.capture.read(cx).shot_count()
@@ -791,6 +834,7 @@ impl MainView {
             capture::Event::Copy => self.copy_shot("書き込んだ画像をコピーしました。貼り付け先で Ctrl+V", cx),
             capture::Event::Save => self.save_shot(cx),
             capture::Event::OpenFolder => self.open_folder(Folder::Capture, cx),
+            capture::Event::Removed(n) => self.say_with(format!("撮った画像を {n} 枚消しました"), false, Some(Undo::Shots(*n)), cx),
         }
     }
 
@@ -878,7 +922,8 @@ impl MainView {
             Ok(n) => n,
             Err(e) => return self.say(e, true, cx),
         };
-        let undo = undoable.then(|| Undo { list: self.presets.clone(), loaded: self.loaded, base: self.base.clone() });
+        let undo =
+            undoable.then(|| Undo::Presets { list: self.presets.clone(), loaded: self.loaded, base: self.base.clone().map(Box::new) });
         if let Some(l) = self.loaded {
             let me = self.presets[l].clone();
             self.loaded = next.iter().position(|p| *p == me);
@@ -890,10 +935,18 @@ impl MainView {
     }
 
     pub(crate) fn undo(&mut self, u: Undo, cx: &mut Context<Self>) {
-        self.loaded = u.loaded;
-        self.base = u.base;
-        self.toast = None;
-        self.save_presets(u.list, Some("元に戻しました".into()), None, cx);
+        match u {
+            Undo::Presets { list, loaded, base } => {
+                (self.loaded, self.base) = (loaded, base.map(|b| *b));
+                self.set_toast(UNDOABLE, None, cx);
+                self.save_presets(list, Some("元に戻しました".into()), None, cx);
+            }
+            Undo::Shots(_) => {
+                self.capture.update(cx, |v, cx| v.restore(cx));
+                self.set_toast(UNDOABLE, None, cx);
+                self.say("元に戻しました", false, cx);
+            }
+        }
     }
 
     pub(crate) fn open_name_dialog(&mut self, rename: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1061,7 +1114,7 @@ impl MainView {
 
     /// いま出ている知らせの字と、失敗の知らせか（自己診断）。
     pub fn toast_text(&self) -> Option<(String, bool)> {
-        self.toast.as_ref().map(|t| (t.text.clone(), t.err))
+        self.toasts.iter().flatten().next().map(|t| (t.text.clone(), t.err))
     }
 
     /// 窓が出た（通知領域から前に出した）: 日付が変わっていれば描き直す。
@@ -1075,6 +1128,7 @@ impl MainView {
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_preview(window, cx);
+        self.capture.update(cx, |v, _| v.sweep(window));
         let m = self.metrics(window);
         let notes = self.notes();
         div()
@@ -1095,7 +1149,16 @@ impl Render for MainView {
             .child(match self.page {
                 Page::Home => self.home(window, cx).into_any_element(),
                 Page::Admin => div().flex().flex_1().w_full().min_h_0().child(self.admin.clone()).into_any_element(),
-                Page::Capture => div().flex().flex_1().min_h_0().child(self.capture.clone()).into_any_element(),
+                Page::Capture => {
+                    let done = self.toasts[0].as_ref().filter(|_| self.toast_place(0, cx) == ToastPlace::Tools);
+                    let done = done.map(|t| t.text.clone().into());
+                    self.capture.update(cx, |v, _| v.said = done);
+                    let said = self.shot_toast(cx);
+                    let view = self.capture.read(cx);
+                    let strip = (view.shot_count() > 0).then(|| view.strip(&self.capture, said));
+                    let paper = div().flex().flex_1().min_h_0().child(self.capture.clone());
+                    div().flex().flex_col().flex_1().min_h_0().child(paper).children(strip).into_any_element()
+                }
                 Page::Stamp => div()
                     .flex()
                     .flex_1()
@@ -1106,7 +1169,7 @@ impl Render for MainView {
             })
             .children(self.dialog_overlay(window, cx))
             .children(self.ban_veil(cx))
-            .children(self.toast_view(cx))
+            .child(self.toast_view(cx))
     }
 }
 
@@ -1337,42 +1400,56 @@ impl MainView {
 
     // ------------------------------------------------------------ 右下の知らせ
 
-    fn toast_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let t = self.toast.as_ref()?;
-        let undo = t.undo.clone();
-        Some(
-            div().absolute().bottom(u(24.)).right(u(24.)).child(
-                div()
-                    .id("toast")
-                    .flex()
-                    .items_center()
-                    .gap(u(12.))
-                    .max_w(u(520.))
-                    .px(u(16.))
-                    .py(u(10.))
-                    .rounded(u(10.))
-                    .bg(rgb(if t.err { pal::TOAST_ERR } else { pal::TOAST }))
-                    .text_color(rgb(pal::ON_FILL))
-                    .text_size(u(fs::SM))
-                    .shadow_lg()
-                    .child(div().child(t.text.clone()))
-                    .when_some(undo, |d, u_| {
-                        d.child(
-                            div()
-                                .id("toastAct")
-                                .px(u(10.))
-                                .py(u(3.))
-                                .rounded(u(6.))
-                                .border_1()
-                                .border_color(rgb(pal::TOAST_LINE))
-                                .font_weight(FontWeight::BOLD)
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| this.undo(u_.clone(), cx)))
-                                .child("元に戻す"),
-                        )
-                    }),
-            ),
-        )
+    /// 知らせを出す所。書き込んでいる画像・並びに重ならず、押した物のそばになるように決める。
+    fn toast_place(&self, slot: usize, cx: &gpui::App) -> ToastPlace {
+        let Some(t) = &self.toasts[slot] else { return ToastPlace::Corner };
+        let editing = self.page == Page::Capture && self.shot_count(cx) > 0;
+        match t.undo {
+            Some(Undo::Shots(_)) if editing || self.page == Page::Home => ToastPlace::Shots,
+            // 失敗は全部の字を読めるよう、折り返せる右下に出す
+            None if editing && !t.err => ToastPlace::Tools,
+            _ => ToastPlace::Corner,
+        }
+    }
+
+    /// 撮った画像の並びの中に出す、消した知らせ（並びのそばなので、枚数だけを短く言う）。
+    pub(crate) fn shot_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.toasts[UNDOABLE].as_ref().filter(|_| self.toast_place(UNDOABLE, cx) == ToastPlace::Shots)?;
+        let text = match t.undo {
+            Some(Undo::Shots(n)) => format!("{n} 枚消しました"),
+            _ => t.text.clone(),
+        };
+        Some(self.toast_card(t, text, cx))
+    }
+
+    /// 画面の右下に重ねる知らせ。
+    fn toast_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = vec![];
+        for slot in [UNDOABLE, 0] {
+            if self.toast_place(slot, cx) == ToastPlace::Corner {
+                list.extend(self.toasts[slot].as_ref().map(|t| self.toast_card(t, t.text.clone(), cx)));
+            }
+        }
+        let strip = if self.page == Page::Capture && self.shot_count(cx) > 0 { capture::STRIP } else { 0.0 };
+        div().absolute().bottom(u(14. + strip)).right(u(24.)).flex().flex_col().items_end().gap(u(8.)).children(list)
+    }
+
+    fn toast_card(&self, t: &Toast, text: String, cx: &mut Context<Self>) -> AnyElement {
+        let card = toast_box(t.err).flex_none().child(div().min_w_0().child(text));
+        let Some(undo) = t.undo.clone() else { return card.into_any_element() };
+        let back = div()
+            .id("toastAct")
+            .flex_none()
+            .px(u(10.))
+            .py(u(3.))
+            .rounded(u(6.))
+            .border_1()
+            .border_color(rgb(pal::TOAST_LINE))
+            .font_weight(FontWeight::BOLD)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.undo(undo.clone(), cx)))
+            .child("元に戻す");
+        card.py(u(6.)).child(back).into_any_element()
     }
 }
 

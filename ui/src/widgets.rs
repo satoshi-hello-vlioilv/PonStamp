@@ -186,6 +186,22 @@ pub fn hint(text: impl Into<SharedString>) -> Div {
     div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(text.into())
 }
 
+/// 知らせの札（中身は呼ぶ側が入れる）。
+pub fn toast_box(err: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(u(12.))
+        .max_w(u(520.))
+        .px(u(16.))
+        .py(u(10.))
+        .rounded(u(10.))
+        .bg(rgb(if err { pal::TOAST_ERR } else { pal::TOAST }))
+        .text_color(rgb(pal::ON_FILL))
+        .text_size(u(fs::SM))
+        .shadow_lg()
+}
+
 /// 窓を閉じる ×。
 pub fn close_x(id: impl Into<ElementId>) -> Stateful<Div> {
     div()

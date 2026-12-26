@@ -1,6 +1,6 @@
 [package]
 name = "ponstamp-ui"
-version = "2.2.0"
+version = "2.3.0"
 description = "PonStamp（画面キャプチャと電子印）の画面（GPUI）"
 edition = "2021"
 rust-version = "1.100"

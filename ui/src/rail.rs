@@ -61,7 +61,7 @@ impl MainView {
                 let more = div()
                     .relative()
                     .flex_none()
-                    .child(card_btn(format!("more-{i}"), "直す ▾").tooltip(tip("名前・並べ替え・削除")).on_click(cx.listener(
+                    .child(card_btn(format!("more-{i}"), "直す ▾").tooltip(tip("名前・並べ替え・消す")).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.menu = if this.menu == Some(i) { None } else { Some(i) };
                             cx.notify();
@@ -167,7 +167,7 @@ impl MainView {
             step("prev", "前へ", i == 0, -1),
             step("next", "後ろへ", last, 1),
             sep(),
-            menu_item(format!("pm-del-{i}"), "削除", false, true)
+            menu_item(format!("pm-del-{i}"), "消す", false, true)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     let next = presets::remove(&this.presets, i);

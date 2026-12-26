@@ -538,25 +538,14 @@ impl Render for AdminView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::demo::Demo;
-    use gpui::{px, size, HeadlessAppContext};
-    use std::sync::Arc;
+    use gpui::HeadlessAppContext;
     use std::time::Duration;
 
     /// 作り物の窓（描かずに動かす）で、管理の画面を開く。
     fn open() -> (HeadlessAppContext, Entity<AdminView>) {
-        let ts = Arc::new(gpui_wgpu::CosmicTextSystem::new(&crate::theme::ui_font()));
-        let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(crate::Assets), || Ok(None));
-        let win = cx
-            .open_window(size(px(1728.), px(1152.)), |window, cx| {
-                crate::init(cx);
-                crate::connect(cx, Arc::new(Demo::new("2.1.0")));
-                crate::main_view(window, cx)
-            })
-            .expect("窓を作れません");
-        cx.run_until_parked();
+        let (mut cx, win) = crate::demo::headless(1728., 1152.);
         let view = cx
-            .update_window(win.into(), |_, window, cx| {
+            .update_window(win, |_, window, cx| {
                 let mut view = None;
                 crate::on_main(cx, |me, cx| {
                     me.open_admin(Some(Tab::Fleet), window, cx);
