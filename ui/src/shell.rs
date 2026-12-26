@@ -1,23 +1,28 @@
-//! 画面の枠組みと状態（版 1.5 までの app/js/app.js と index.html の骨組み）。
+//! 画面の枠組みと状態。
 //!
-//! 画面は 1 つの `MainView` が持つ。見出しの帯・左の帯（登録した印）・入力の列・印と「大きさと風合い」・重ねて出す窓（設定・更新履歴・
-//! 大きさの確かめ・登録名）・右下の知らせ。描く部分は panel.rs・stage.rs・rail.rs・dialogs.rs・settings.rs に分けてある。
+//! 画面は 1 つの `MainView` が持つ。見出しの帯（画面の切り替え）と 3 つの画面: ホーム（home.rs）・電子印（左の帯＝登録した印・入力の列・
+//! 印と「大きさと風合い」。rail.rs・panel.rs・stage.rs）・画面キャプチャ（capture.rs の `CaptureView`）。その上に、重ねて出す窓（設定・更新履歴・
+//! 大きさの確かめ・登録名。dialogs.rs・settings.rs）と右下の知らせ。
 
-use crate::api::{api, run};
+use crate::api::{api, run, strings, Backend, Folder, Res, Take};
+use crate::capture::{self, CaptureView, StampPick};
+use crate::icons::{icon, Ic};
 use crate::imaging::{self, Ground};
+use crate::settings::ver_text;
 use crate::theme::{self, fs, pal, u};
-use crate::widgets::{btn_primary_small, btn_quiet, btn_small, tip};
+use crate::widgets::{btn_primary_small, btn_quiet, btn_small, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::Focusable;
 use gpui::{
-    div, rgb, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent, RenderImage, Task,
-    Window,
+    div, img, rgb, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent, RenderImage,
+    Task, Window,
 };
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
+use ps_core::brand::brand;
 use ps_core::presets::{self, Preset};
-use ps_core::stamp::settings::{FONT_CANDIDATES, KASURE_DEFAULT};
+use ps_core::stamp::settings::FONT_CANDIDATES;
 use ps_core::stamp::{export_png, FontBook, Kind, Settings};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -26,8 +31,23 @@ use std::time::Duration;
 
 /// 画面の文字の大きさの段（%）。
 pub const ZOOM_STEPS: [u32; 5] = [90, 100, 110, 125, 140];
-/// 窓の最小の大きさ（exe の min_inner_size と同じ）。画面の倍率で拡大した後がこれを下回らない所までが上限。
-const MIN_VIEW: (f32, f32) = (900.0, 620.0);
+/// 窓の最小の大きさ（exe が窓に渡す）。画面の倍率で拡大した後がこれを下回らない所までが上限。
+pub const MIN_VIEW: (f32, f32) = (900.0, 620.0);
+const ZOOM_CAPPED: &str = "この窓の大きさでは、これより大きくできません（窓を広げると大きくできます）";
+
+/// 画面（見出しの帯で切り替える）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Stamp,
+    Capture,
+}
+
+impl Page {
+    /// 見出しの帯に並べる順と、名前・絵。
+    const TABS: [(Page, &'static str, Ic); 3] =
+        [(Page::Home, "ホーム", Ic::House), (Page::Capture, "画面キャプチャ", Ic::Camera), (Page::Stamp, "電子印", Ic::Stamp)];
+}
 
 /// 重ねて出す窓。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +77,10 @@ pub struct Toast {
 
 pub struct MainView {
     pub(crate) focus: FocusHandle,
+    pub(crate) page: Page,
+    pub(crate) capture: Entity<CaptureView>,
+    /// 新しい組み合わせを打っている途中のショートカットキー（設定のキー）
+    pub(crate) recording: Option<&'static str>,
     pub(crate) s: Settings,
     pub(crate) presets: Vec<Preset>,
     /// 呼び出した印（番号）と、呼び出した直後の印の控え（変えたかを比べる）。
@@ -88,6 +112,7 @@ pub struct MainView {
     pub(crate) in_size: Entity<InputState>,
     pub(crate) in_pname: Entity<InputState>,
     pub(crate) in_out: Entity<InputState>,
+    pub(crate) in_capture: Entity<InputState>,
     pub(crate) in_source: Entity<InputState>,
     pub(crate) in_relf: Entity<InputState>,
     pub(crate) in_verf: Entity<InputState>,
@@ -95,8 +120,8 @@ pub struct MainView {
     // つまみ（印の大きさ・字の大きさ・枠の太さ・字の太さ・かすれ・傾き）
     pub(crate) sl: [Entity<SliderState>; 6],
     // 絵
+    pub(crate) logo: Option<Arc<RenderImage>>,
     pub(crate) preview: Option<Arc<RenderImage>>,
-    preview_side: u32,
     want_side: u32,
     preview_task: Option<Task<()>>,
     pub(crate) thumbs: HashMap<String, Arc<RenderImage>>,
@@ -117,23 +142,66 @@ pub struct Metrics {
     pub h: f32,
     pub rail: f32,
     pub panel: f32,
+    /// 帯と入力の列を除いた、印と「大きさと風合い」に使える幅
+    pub box_w: f32,
+    /// 「大きさと風合い」の札に取る幅（すき間を含む）
+    pub side: f32,
     /// 印の並び（印・寸法・コピー）の幅 = 印の舞台の一辺
     pub stage: f32,
     pub wide_rail: bool,
 }
 
-const SL_SIZE: usize = 0;
-const SL_TEXT: usize = 1;
-const SL_BORDER: usize = 2;
-const SL_BOLD: usize = 3;
-const SL_KASURE: usize = 4;
+pub(crate) const SL_SIZE: usize = 0;
+pub(crate) const SL_TEXT: usize = 1;
+pub(crate) const SL_BORDER: usize = 2;
+pub(crate) const SL_BOLD: usize = 3;
+pub(crate) const SL_KASURE: usize = 4;
+pub(crate) const SL_TILT: usize = 5;
+
+/// 窓が置かなかった画像（ほかの OS）を、画面の仕組みでクリップボードへ置く。
+fn put_on_clipboard(left: Option<Vec<u8>>, cx: &mut gpui::App) {
+    if let Some(png) = left {
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png)));
+    }
+}
 
 fn text_input(window: &mut Window, cx: &mut Context<MainView>, placeholder: &str) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.to_string()))
 }
 
-fn slider(min: f32, max: f32, step: f32, v: f64, cx: &mut Context<MainView>) -> Entity<SliderState> {
-    cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(v as f32))
+/// つまみ 1 本の範囲・刻み・いまの値。
+struct SliderSpec {
+    min: f64,
+    max: f64,
+    step: f64,
+    value: f64,
+}
+
+/// つまみの決まり（並びは SL_* の番号。印の種類で変わる範囲もここで決める）。
+fn slider_specs(s: &Settings) -> [SliderSpec; 6] {
+    let (lo, hi) = s.kind.range();
+    let size = s.size();
+    let text_max = s.kind.text_max();
+    [
+        SliderSpec { min: lo.min(size), max: hi.max(size), step: 0.5, value: size },
+        SliderSpec { min: 60.0, max: text_max, step: 5.0, value: s.text_size.min(text_max) },
+        SliderSpec { min: 1.5, max: 9.0, step: 0.5, value: s.border },
+        SliderSpec { min: 0.0, max: 10.0, step: 1.0, value: s.bold },
+        SliderSpec { min: 0.0, max: 100.0, step: 5.0, value: s.kasure },
+        SliderSpec { min: -15.0, max: 15.0, step: 1.0, value: s.tilt },
+    ]
+}
+
+/// 書体がこの PC に無ければ、ある物の先頭に替える。
+fn known_font(fonts: &[(String, String)], s: &mut Settings) {
+    if !fonts.iter().any(|(f, _)| *f == s.font) {
+        s.font = fonts[0].0.clone();
+    }
+}
+
+/// 日付の欄に入れる今日（2026-11-04 の形）。
+pub(crate) fn today_iso() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 impl MainView {
@@ -147,28 +215,21 @@ impl MainView {
         if fonts.is_empty() {
             fonts.push((String::new(), "標準（明朝）".into()));
         }
-        if !fonts.iter().any(|(f, _)| *f == s.font) {
-            s.font = fonts[0].0.clone();
-        }
+        known_font(&fonts, &mut s);
         let zoom = st["zoom"].as_str().and_then(|v| v.parse::<u32>().ok()).filter(|v| ZOOM_STEPS.contains(v)).unwrap_or(100);
         theme::set_zoom(zoom);
         theme::apply(cx);
-        let (lo, hi) = s.kind.range();
-        let cur = s.size();
-        let sl = [
-            slider(lo.min(cur) as f32, hi.max(cur) as f32, 0.5, cur, cx),
-            slider(60.0, s.kind.text_max() as f32, 5.0, s.text_size, cx),
-            slider(1.5, 9.0, 0.5, s.border, cx),
-            slider(0.0, 10.0, 1.0, s.bold, cx),
-            slider(0.0, 100.0, 5.0, s.kasure, cx),
-            slider(-15.0, 15.0, 1.0, s.tilt, cx),
-        ];
+        let sl = slider_specs(&s)
+            .map(|p| cx.new(|_| SliderState::new().min(p.min as f32).max(p.max as f32).step(p.step as f32).default_value(p.value as f32)));
         let changelog = serde_json::from_str::<Value>(include_str!("../../app/version.json"))
             .ok()
             .and_then(|v| v["changelog"].as_array().cloned())
             .unwrap_or_default();
         let mut me = MainView {
             focus: cx.focus_handle(),
+            page: Page::Home,
+            capture: cx.new(|cx| CaptureView::new(window, cx)),
+            recording: None,
             in_dept: text_input(window, cx, "例：総務課"),
             in_name: text_input(window, cx, "例：山田"),
             in_square: text_input(window, cx, "例：株式会社見本之印"),
@@ -177,6 +238,7 @@ impl MainView {
             in_size: text_input(window, cx, "mm"),
             in_pname: text_input(window, cx, ""),
             in_out: text_input(window, cx, "PNG の保存先フォルダ"),
+            in_capture: text_input(window, cx, "撮った画像の保存先フォルダ"),
             in_source: text_input(window, cx, "例: \\\\server\\共有\\Releases"),
             in_relf: text_input(window, cx, "PonStamp"),
             in_verf: text_input(window, cx, "versions"),
@@ -199,8 +261,8 @@ impl MainView {
             toast_task: None,
             hidden_notes: HashSet::new(),
             own_date: false,
+            logo: imaging::logo(),
             preview: None,
-            preview_side: 0,
             want_side: 0,
             preview_task: None,
             thumbs: HashMap::new(),
@@ -215,6 +277,14 @@ impl MainView {
         };
         me.bind(window, cx);
         me.bind_settings(window, cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.recheck_snip_key(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&me.capture.clone(), |this, _, ev: &capture::Event, cx| this.on_capture(ev, cx)).detach();
+        me.sync_capture(cx);
         me.sync_inputs(window, cx);
         window.focus(&me.focus, cx);
         me
@@ -313,7 +383,7 @@ impl MainView {
         set(&self.in_dept, &s.dept, window, cx);
         set(&self.in_name, &s.name, window, cx);
         set(&self.in_square, &s.square, window, cx);
-        let date = if s.date_auto || s.date.is_empty() { chrono::Local::now().format("%Y-%m-%d").to_string() } else { s.date.clone() };
+        let date = if s.date_auto || s.date.is_empty() { today_iso() } else { s.date.clone() };
         set(&self.in_date, &date, window, cx);
         // 書式の箱は、外から書式が変わったとき（札・登録した印の呼び出し）だけ書き直す
         if self.in_tpl.read(cx).value().as_ref() != s.date_tpl
@@ -326,21 +396,17 @@ impl MainView {
         if !self.in_size.read(cx).focus_handle(cx).is_focused(window) {
             set(&self.in_size, &mm, window, cx);
         }
-        let (lo, hi) = s.kind.range();
-        let cur = s.size();
-        let vals = [s.size(), s.text_size.min(s.kind.text_max()), s.border, s.bold, s.kasure, s.tilt];
-        for (i, v) in vals.into_iter().enumerate() {
-            let sl = self.sl[i].clone();
+        for (sl, p) in self.sl.iter().zip(slider_specs(&s)) {
             sl.update(cx, |st, cx| {
-                if i == SL_SIZE {
-                    st.set_min(lo.min(cur) as f32, window, cx);
-                    st.set_max(hi.max(cur) as f32, window, cx);
+                let (min, max) = (p.min as f32, p.max as f32);
+                if st.min_value() != min {
+                    st.set_min(min, window, cx);
                 }
-                if i == SL_TEXT {
-                    st.set_max(s.kind.text_max() as f32, window, cx);
+                if st.max_value() != max {
+                    st.set_max(max, window, cx);
                 }
-                if (f64::from(st.value().start()) - v).abs() > 1e-6 {
-                    st.set_value(SliderValue::Single(v as f32), window, cx);
+                if (f64::from(st.value().start()) - p.value).abs() > 1e-6 {
+                    st.set_value(SliderValue::Single(p.value as f32), window, cx);
                 }
             });
         }
@@ -356,10 +422,15 @@ impl MainView {
 
     // ------------------------------------------------------------ 寸法
 
-    pub(crate) fn metrics(&self, window: &Window) -> Metrics {
+    /// 窓の中の大きさ（論理 px・画面の倍率を割った後）。
+    pub(crate) fn view_size(&self, window: &Window) -> (f32, f32) {
         let z = self.zoom as f32 / 100.0;
         let vs = window.viewport_size();
-        let (w, h) = (f32::from(vs.width) / z, f32::from(vs.height) / z);
+        (f32::from(vs.width) / z, f32::from(vs.height) / z)
+    }
+
+    pub(crate) fn metrics(&self, window: &Window) -> Metrics {
+        let (w, h) = self.view_size(window);
         let wide_rail = w >= 1600.0 && h >= 1000.0;
         let rail = if wide_rail { 300.0 } else { 272.0 };
         let panel = if w < 1100.0 {
@@ -383,16 +454,25 @@ impl MainView {
         // 印の下の並び（寸法・地・ボタン・説明・リンク）の高さ。幅が狭いと、ボタンが 2 段に折り返す分だけ高くなる
         let below = if box_w - side < 330.0 { 360.0 } else { 340.0 };
         let stage = 640.0_f32.min(h - below - notices).min(box_w - side).max(160.0);
-        Metrics { w, h, rail, panel, stage, wide_rail }
+        Metrics { w, h, rail, panel, box_w, side, stage, wide_rail }
     }
 
     /// 画面の倍率の段のうち、いまの窓で使える物（100 は必ず入る）。
-    pub(crate) fn zoom_steps(&self, window: &Window) -> Vec<u32> {
-        let vs = window.viewport_size();
-        let z = self.zoom as f32 / 100.0;
-        let (w, h) = (f32::from(vs.width) / z, f32::from(vs.height) / z);
+    fn zoom_steps(&self, window: &Window) -> Vec<u32> {
+        let (w, h) = self.view_size(window);
         let max = ((w / MIN_VIEW.0).min(h / MIN_VIEW.1) * self.zoom as f32).floor() as u32;
         ZOOM_STEPS.into_iter().filter(|&v| v <= max.max(100)).collect()
+    }
+
+    /// 画面の倍率の隣の段（up: 大きい方）。端なら None。
+    fn next_zoom(&self, up: bool, window: &Window) -> Option<u32> {
+        let steps = self.zoom_steps(window);
+        let pos = steps.iter().position(|&v| v == self.zoom).unwrap_or(0);
+        if up {
+            steps.get(pos + 1).copied()
+        } else {
+            pos.checked_sub(1).map(|p| steps[p])
+        }
     }
 
     pub(crate) fn set_zoom(&mut self, v: u32, window: &mut Window, cx: &mut Context<Self>) {
@@ -420,7 +500,7 @@ impl MainView {
         }
         self.want_side = side;
         let (s, cell) = (self.s.clone(), ((10.0 * scale).round() as u32).max(2));
-        let ground = if s.bg == "paper" { Ground::Flat(0xffffff) } else { Ground::Checker { a: pal::CK1, b: pal::CK2, cell } };
+        let ground = if s.bg == "paper" { Ground::Flat(pal::PAPER) } else { Ground::Checker { a: pal::CK1, b: pal::CK2, cell } };
         self.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
             let img = cx.background_executor().spawn(async move { imaging::preview(&s, side, ground) }).await;
             this.update_in(cx, |me, window, cx| {
@@ -428,7 +508,6 @@ impl MainView {
                     let _ = window.drop_image(old);
                 }
                 me.preview = img;
-                me.preview_side = side;
                 cx.notify();
             })
             .ok();
@@ -441,7 +520,7 @@ impl MainView {
         if let Some(i) = self.thumbs.get(&key) {
             return Some(i.clone());
         }
-        let img = imaging::thumb(&Settings { kasure: p.s.kasure, ..p.s.clone() }, 144, pal::PANEL)?;
+        let img = imaging::thumb(&p.s, 144, pal::PANEL)?;
         self.thumbs.insert(key, img.clone());
         Some(img)
     }
@@ -498,74 +577,209 @@ impl MainView {
         }
     }
 
-    /// PNG をクリップボードへ（窓が置けなければ、画面の仕組みで置く）。
-    pub(crate) fn put_clipboard(png: Vec<u8>, dpi: u32, cx: &mut Context<Self>) -> Task<Result<(), String>> {
-        let bytes = png.clone();
-        let task = run(cx, move |b| b.copy_png(png, dpi));
-        cx.spawn(async move |this, cx| {
-            let native = task.await?;
-            if !native {
-                this.update(cx, |_, cx| cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes))))
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        })
+    /// 裏の糸で絵（PNG）を作ってクリップボードへ置き（窓が置けなければ、画面の仕組みで置く）、結果を知らせる。
+    /// aloud: 窓が隠れていても分かるよう、窓の知らせにも出す。
+    pub(crate) fn copy_out(
+        &mut self,
+        draw: impl FnOnce() -> Res<Vec<u8>> + Send + 'static,
+        dpi: u32,
+        done: String,
+        aloud: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask(
+            cx,
+            move |b| {
+                let png = draw()?;
+                let native = b.copy_png(png.clone(), dpi)?;
+                Ok((!native).then_some(png))
+            },
+            move |me, r, cx| {
+                let (text, err) = match r {
+                    Ok(left) => {
+                        put_on_clipboard(left, cx);
+                        (done, false)
+                    }
+                    Err(e) => (format!("コピーできませんでした：{e}"), true),
+                };
+                if aloud {
+                    api(cx).0.notify(&text);
+                }
+                me.say(text, err, cx);
+            },
+        );
+    }
+
+    /// 裏の糸で絵（PNG）を作って保存先へ書き、結果を知らせる。
+    pub(crate) fn save_out(
+        &mut self,
+        draw: impl FnOnce() -> Res<Vec<u8>> + Send + 'static,
+        dpi: u32,
+        name: String,
+        to: Folder,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask(
+            cx,
+            move |b| b.save_png(draw()?, &name, dpi, to),
+            move |me, r, cx| match r {
+                Ok(path) => {
+                    if to == Folder::Capture {
+                        me.capture.update(cx, |v, cx| v.mark_saved(cx));
+                    }
+                    me.say(format!("保存しました：{path}"), false, cx)
+                }
+                Err(e) => me.say(format!("保存できませんでした：{e}"), true, cx),
+            },
+        );
     }
 
     pub fn copy_stamp(&mut self, cx: &mut Context<Self>) {
         let s = self.s.clone();
-        cx.spawn(async move |this, cx| {
-            let r = async {
-                let png = cx.background_executor().spawn(async move { export_png(&s) }).await?;
-                let dpi = this.read_with(cx, |me, _| me.s.dpi).map_err(|e| e.to_string())?;
-                this.update(cx, |_, cx| Self::put_clipboard(png, dpi, cx)).map_err(|e| e.to_string())?.await
-            }
-            .await;
-            this.update(cx, |me, cx| match r {
-                Ok(()) => me.say("コピーしました。貼り付け先で Ctrl+V", false, cx),
-                Err(e) => me.say(format!("コピーできませんでした：{e}"), true, cx),
-            })
-            .ok();
-        })
-        .detach();
+        self.copy_out(move || export_png(&s), self.s.dpi, "コピーしました。貼り付け先で Ctrl+V".into(), false, cx);
     }
 
     pub(crate) fn save_stamp(&mut self, cx: &mut Context<Self>) {
-        let (s, name) = (self.s.clone(), self.file_base());
-        let dpi = s.dpi;
-        cx.spawn(async move |this, cx| {
-            let r: Result<String, String> = async {
-                let png = cx.background_executor().spawn(async move { export_png(&s) }).await?;
-                this.update(cx, |_, cx| run(cx, move |b| b.save_png(png, &name, dpi))).map_err(|e| e.to_string())?.await
-            }
-            .await;
-            this.update(cx, |me, cx| match r {
-                Ok(path) => me.say(format!("保存しました：{path}"), false, cx),
-                Err(e) => me.say(format!("保存できませんでした：{e}"), true, cx),
-            })
-            .ok();
+        let s = self.s.clone();
+        self.save_out(move || export_png(&s), self.s.dpi, self.file_base(), Folder::Stamp, cx);
+    }
+
+    // ------------------------------------------------------------ 画面の切り替えと、画面キャプチャ
+
+    /// 画面を切り替える。
+    pub(crate) fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        self.menu = None;
+        self.sync_capture(cx);
+        window.focus(&self.focus.clone(), cx);
+        cx.notify();
+    }
+
+    /// ショートカットキーの字（撮り方の順。使わない・ほかのアプリが使っていて効かない物は空）。
+    pub(crate) fn hotkey_texts(&self) -> [String; 3] {
+        Take::ALL.map(|t| {
+            let k = t.action().key;
+            let works = self.st["hotkeyProblems"][k].is_null();
+            self.st[k].as_str().filter(|_| works).unwrap_or("").to_string()
         })
-        .detach();
+    }
+
+    /// 画面キャプチャの画面に、登録した印とショートカットキーを渡す。
+    pub(crate) fn sync_capture(&mut self, cx: &mut Context<Self>) {
+        let mut stamps = self.presets.clone();
+        // いま作っている印は、登録した印と違うときだけ足す（同じ絵を 2 つ並べない）
+        if stamps.iter().all(|p| presets::changed(&p.s, &self.s)) {
+            stamps.push(Preset { name: "いま作っている印".into(), s: self.s.clone() });
+        }
+        let stamps = stamps.into_iter().map(|p| StampPick { thumb: self.thumb(&p), name: p.name, s: p.s }).collect();
+        let keys = self.hotkey_texts();
+        self.capture.update(cx, |v, cx| {
+            (v.stamps, v.keys) = (stamps, keys);
+            cx.notify();
+        });
+    }
+
+    /// 画面を撮る（窓が隠れ、撮り終えたら書き込みの画面で戻る）。
+    pub(crate) fn take(&mut self, t: Take, delay: u64, cx: &mut Context<Self>) {
+        self.act(cx, move |b| b.capture(t, delay), |_, (), _| {});
+    }
+
+    /// 撮った物を受け取る（窓が渡す）: 並びに足してクリップボードへ置く。知らせは窓が出す（card）か、ここで出す（aloud）。→ 見本
+    pub fn take_shot(&mut self, image: tiny_skia::Pixmap, scale: f32, aloud: bool, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let thumb = self.capture.update(cx, |v, cx| v.add(image, scale, cx));
+        self.page = Page::Capture;
+        self.dialog = Dialog::None;
+        self.sync_capture(cx);
+        if aloud {
+            self.copy_shot("撮った画像をコピーしました。このまま Ctrl+V で貼れます", cx);
+        } else if let Some(doc) = self.capture.read(cx).doc().cloned() {
+            // 知らせは窓の札が出すので、失敗だけを言う
+            let dpi = doc.dpi();
+            self.ask(
+                cx,
+                move |b| {
+                    let png = doc.png()?;
+                    Ok((!b.copy_png(png.clone(), dpi)?).then_some(png))
+                },
+                |_, r, cx| match r {
+                    Ok(left) => put_on_clipboard(left, cx),
+                    Err(e) => api(cx).0.notify(&format!("コピーできませんでした：{e}")),
+                },
+            );
+        }
+        cx.notify();
+        thumb
+    }
+
+    /// 書き込んだ画像をコピーする。
+    fn copy_shot(&mut self, done: &str, cx: &mut Context<Self>) {
+        let Some(doc) = self.capture.read(cx).doc().cloned() else { return };
+        let dpi = doc.dpi();
+        self.copy_out(move || doc.png(), dpi, done.into(), false, cx);
+    }
+
+    /// 撮った画像を保存し、窓が隠れていても分かるよう、窓の知らせで言う（右下の札から）。
+    pub fn save_shot_aloud(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.capture.read(cx).doc().cloned() else { return };
+        let name = ps_core::shot::file_base(chrono::Local::now().naive_local());
+        self.ask(
+            cx,
+            move |b| b.save_png(doc.png()?, &name, doc.dpi(), Folder::Capture),
+            |me, r, cx| {
+                if r.is_ok() {
+                    me.capture.update(cx, |v, cx| v.mark_saved(cx));
+                }
+                let said = r.map_or_else(|e| format!("保存できませんでした：{e}"), |_| "「画面キャプチャ」フォルダに保存しました".into());
+                api(cx).0.notify(&said);
+            },
+        );
+    }
+
+    /// 書き込んだ画像を保存する。
+    pub fn save_shot(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.capture.read(cx).doc().cloned() else { return };
+        let (dpi, name) = (doc.dpi(), ps_core::shot::file_base(chrono::Local::now().naive_local()));
+        self.save_out(move || doc.png(), dpi, name, Folder::Capture, cx);
+    }
+
+    pub(crate) fn open_shot(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.capture.update(cx, |v, cx| v.open(i, cx));
+        self.go(Page::Capture, window, cx);
+    }
+
+    /// 撮った枚数（自己診断）。
+    pub fn shot_count(&self, cx: &gpui::App) -> usize {
+        self.capture.read(cx).shot_count()
+    }
+
+    fn on_capture(&mut self, ev: &capture::Event, cx: &mut Context<Self>) {
+        match ev {
+            capture::Event::Take(t, delay) => self.take(*t, *delay, cx),
+            capture::Event::Copy => self.copy_shot("書き込んだ画像をコピーしました。貼り付け先で Ctrl+V", cx),
+            capture::Event::Save => self.save_shot(cx),
+            capture::Event::OpenFolder => self.open_folder(Folder::Capture, cx),
+        }
+    }
+
+    /// 名前の付いた印のコピー（知らせに名前を出す）。
+    fn copy_named(&mut self, name: &str, s: Settings, aloud: bool, cx: &mut Context<Self>) {
+        let dpi = s.dpi;
+        self.copy_out(move || export_png(&s), dpi, format!("「{name}」をコピーしました。貼り付け先で Ctrl+V"), aloud, cx);
     }
 
     /// 登録した印を登録した形のままコピー（呼び出していなくても・変えている途中でも、登録した形）。
-    pub(crate) fn copy_preset(&mut self, i: usize, cx: &mut Context<Self>) {
+    pub(crate) fn copy_preset(&mut self, i: usize, aloud: bool, cx: &mut Context<Self>) {
         let Some(p) = self.presets.get(i).cloned() else { return };
-        let s = Settings { dpi: self.s.dpi, bg: self.s.bg.clone(), ..p.s };
-        cx.spawn(async move |this, cx| {
-            let r = async {
-                let png = cx.background_executor().spawn(async move { export_png(&s) }).await?;
-                let dpi = this.read_with(cx, |me, _| me.s.dpi).map_err(|e| e.to_string())?;
-                this.update(cx, |_, cx| Self::put_clipboard(png, dpi, cx)).map_err(|e| e.to_string())?.await
-            }
-            .await;
-            this.update(cx, |me, cx| match r {
-                Ok(()) => me.say(format!("「{}」をコピーしました。貼り付け先で Ctrl+V", p.name), false, cx),
-                Err(e) => me.say(format!("コピーできませんでした：{e}"), true, cx),
-            })
-            .ok();
-        })
-        .detach();
+        self.copy_named(&p.name, self.here(p.s), aloud, cx);
+    }
+
+    /// 通知領域・右クリックのメニューの「押すとコピー」: which = 登録した印の番号 | "last"（いま作っている印）。
+    pub fn copy_for(&mut self, which: &str, cx: &mut Context<Self>) {
+        if which == "last" {
+            self.copy_named("いま作っている印", self.s.clone(), true, cx);
+        } else if let Ok(i) = which.parse() {
+            self.copy_preset(i, true, cx);
+        }
     }
 
     // ------------------------------------------------------------ 登録した印
@@ -573,6 +787,11 @@ impl MainView {
     /// 保存の形（解像度・地は印ごとの物ではない）。
     fn stored(&self) -> Settings {
         Settings { bg: String::new(), ..self.s.clone() }
+    }
+
+    /// 登録した印に、画面の側の値（解像度・プレビューの地）を重ねる。
+    fn here(&self, s: Settings) -> Settings {
+        Settings { dpi: self.s.dpi, bg: self.s.bg.clone(), ..s }
     }
 
     pub(crate) fn is_changed(&self) -> bool {
@@ -584,11 +803,8 @@ impl MainView {
 
     pub(crate) fn load_preset(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.presets.get(i).cloned() else { return };
-        let mut s = Settings { bg: self.s.bg.clone(), dpi: self.s.dpi, ..p.s.clone() };
-        if !self.fonts.iter().any(|(f, _)| *f == s.font) {
-            s.font = self.fonts[0].0.clone();
-        }
-        self.s = s;
+        self.s = self.here(p.s);
+        known_font(&self.fonts, &mut self.s);
         self.loaded = Some(i);
         self.base = Some(self.s.clone());
         self.menu = None;
@@ -600,23 +816,15 @@ impl MainView {
     fn save_presets(&mut self, list: Vec<Preset>, done: Option<String>, undo: Option<Undo>, cx: &mut Context<Self>) {
         self.presets = list;
         let v = presets::to_value(&self.presets);
-        cx.spawn(async move |this, cx| {
-            let r = this.update(cx, |_, cx| run(cx, move |b| b.save_presets(v))).ok();
-            let r = match r {
-                Some(t) => t.await,
-                None => return,
-            };
-            this.update(cx, |me, cx| match r {
-                Ok(()) => {
-                    if let Some(d) = done {
-                        me.say_with(d, false, undo, cx);
-                    }
-                }
-                Err(e) => me.say(format!("登録した印を書けませんでした：{e}"), true, cx),
-            })
-            .ok();
-        })
-        .detach();
+        self.ask(
+            cx,
+            move |b| b.save_presets(v),
+            |me, r, cx| match (r, done) {
+                (Ok(()), Some(d)) => me.say_with(d, false, undo, cx),
+                (Ok(()), None) => {}
+                (Err(e), _) => me.say(format!("登録した印を書けませんでした：{e}"), true, cx),
+            },
+        );
         cx.notify();
     }
 
@@ -702,8 +910,9 @@ impl MainView {
     // ------------------------------------------------------------ 窓・キー
 
     pub(crate) fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() || std::mem::take(&mut self.font_open) || std::mem::take(&mut self.more_open) {
-        } else if self.dialog != Dialog::None {
+        // 開いている一覧があればそれだけを、無ければ重ねた窓を閉じる
+        let list = self.menu.take().is_some() || std::mem::take(&mut self.font_open) || std::mem::take(&mut self.more_open);
+        if !list {
             self.dialog = Dialog::None;
             self.renaming = None;
         }
@@ -725,6 +934,16 @@ impl MainView {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
         let k = ev.keystroke.key.as_str();
+        if let Some(which) = self.recording {
+            self.record_key(which, ev, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // 重ねた窓が出ていなければ、画面キャプチャのキー（書き込みの取り消し・コピー・保存など）はその画面が使う
+        if self.page == Page::Capture && self.dialog == Dialog::None && self.capture.update(cx, |v, cx| v.key(ev, cx)) {
+            cx.stop_propagation();
+            return;
+        }
         if k == "escape" {
             self.close_top(window, cx);
             return;
@@ -732,24 +951,17 @@ impl MainView {
         if !(m.control || m.platform) {
             return;
         }
-        let steps = self.zoom_steps(window);
-        let pos = steps.iter().position(|&v| v == self.zoom).unwrap_or(0);
         match k {
-            "enter" => self.copy_stamp(cx),
-            "s" => self.save_stamp(cx),
+            "enter" if self.page == Page::Stamp => self.copy_stamp(cx),
+            "s" if self.page == Page::Stamp => self.save_stamp(cx),
             "0" => self.set_zoom(100, window, cx),
-            "=" | "+" | ";" => {
-                if let Some(&v) = steps.get(pos + 1) {
+            "=" | "+" | ";" | "-" => {
+                if let Some(v) = self.next_zoom(k != "-", window) {
                     self.set_zoom(v, window, cx);
                 }
             }
-            "-" => {
-                if pos > 0 {
-                    self.set_zoom(steps[pos - 1], window, cx);
-                }
-            }
             d => match presets::shortcut_index(d, self.presets.len()) {
-                Some(i) => self.copy_preset(i, cx),
+                Some(i) => self.copy_preset(i, false, cx),
                 None => return,
             },
         }
@@ -783,10 +995,6 @@ impl MainView {
         cx.notify();
     }
 
-    pub(crate) fn kasure_default() -> f64 {
-        KASURE_DEFAULT
-    }
-
     /// いまの印の設定（撮影・試験・自己診断が見る）。
     pub fn current_settings(&self) -> &Settings {
         &self.s
@@ -807,37 +1015,6 @@ impl MainView {
         if self.s.kind == Kind::Date && self.s.date_auto {
             self.changed(window, cx);
         }
-    }
-
-    /// 通知領域・右クリックのメニューの「押すとコピー」: which = 登録した印の番号 | "last"（いま作っている印）。
-    /// 窓が隠れていても分かるよう、結果は窓の知らせにも出す。
-    pub fn copy_for(&mut self, which: &str, cx: &mut Context<Self>) {
-        let (name, s) = if which == "last" {
-            ("いま作っている印".to_string(), self.s.clone())
-        } else {
-            match which.parse::<usize>().ok().and_then(|i| self.presets.get(i)) {
-                Some(p) => (p.name.clone(), Settings { dpi: self.s.dpi, bg: self.s.bg.clone(), ..p.s.clone() }),
-                None => return,
-            }
-        };
-        cx.spawn(async move |this, cx| {
-            let r = async {
-                let png = cx.background_executor().spawn(async move { export_png(&s) }).await?;
-                let dpi = this.read_with(cx, |me, _| me.s.dpi).map_err(|e| e.to_string())?;
-                this.update(cx, |_, cx| Self::put_clipboard(png, dpi, cx)).map_err(|e| e.to_string())?.await
-            }
-            .await;
-            this.update(cx, |me, cx| {
-                let (text, err) = match r {
-                    Ok(()) => (format!("「{name}」をコピーしました。貼り付け先で Ctrl+V"), false),
-                    Err(e) => (format!("コピーできませんでした：{e}"), true),
-                };
-                api(cx).0.notify(&text);
-                me.say(text, err, cx);
-            })
-            .ok();
-        })
-        .detach();
     }
 }
 
@@ -861,14 +1038,17 @@ impl Render for MainView {
             .font_family(theme::ui_font())
             .child(self.header(window, cx))
             .when(!notes.is_empty(), |d| d.child(self.notices(notes, cx)))
-            .child(
-                div()
+            .child(match self.page {
+                Page::Home => self.home(window, cx).into_any_element(),
+                Page::Capture => div().flex().flex_1().min_h_0().child(self.capture.clone()).into_any_element(),
+                Page::Stamp => div()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .child(self.rail(&m, window, cx))
-                    .child(div().flex().flex_1().min_w_0().child(self.panel(&m, window, cx)).child(self.stage_area(&m, window, cx))),
-            )
+                    .child(div().flex().flex_1().min_w_0().child(self.panel(&m, window, cx)).child(self.stage_area(&m, cx)))
+                    .into_any_element(),
+            })
             .children(self.dialog_overlay(window, cx))
             .children(self.toast_view(cx))
     }
@@ -877,13 +1057,26 @@ impl Render for MainView {
 impl MainView {
     // ------------------------------------------------------------ 見出しの帯
 
+    /// 画面の切り替え（ホーム・画面キャプチャ・電子印）。
+    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        seg().ml(u(10.)).children(Page::TABS.map(|(p, name, ic)| {
+            let on = self.page == p;
+            seg_btn(
+                format!("tab-{name}"),
+                div().flex().items_center().gap(u(6.)).child(icon(ic, 16.0, if on { pal::ACCENT } else { pal::MUTED })).child(name),
+                on,
+            )
+            .px(u(14.))
+            .on_click(cx.listener(move |this, _, window, cx| this.go(p, window, cx)))
+        }))
+    }
+
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let version =
             self.st["info"]["version"].as_str().filter(|v| !v.is_empty()).map(|v| format!("ver {v}")).unwrap_or_else(|| "ver —".into());
-        let steps = self.zoom_steps(window);
-        let pos = steps.iter().position(|&v| v == self.zoom).unwrap_or(0);
-        let capped = pos + 1 >= steps.len();
+        let (smallest, capped) = (self.next_zoom(false, window).is_none(), self.next_zoom(true, window).is_none());
         let ready = self.st["update"]["state"] == "ready";
+        let narrow = self.view_size(window).0 < 1100.0;
         let zb = |id: &'static str, label: &'static str, off: bool| {
             div()
                 .id(id)
@@ -917,20 +1110,9 @@ impl MainView {
                     .items_center()
                     .gap(u(8.))
                     .font_weight(FontWeight::BOLD)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(u(26.))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(rgb(pal::ACCENT))
-                            .text_color(rgb(pal::ACCENT))
-                            .text_size(u(13.))
-                            .child("印"),
-                    )
-                    .child("電子印メーカー")
+                    .when_some(self.logo.clone(), |d, im| d.child(img(im).size(u(28.))))
+                    .child(div().text_size(u(fs::LG)).child(brand().name.clone()))
+                    .child(self.tabs(cx))
                     .child(
                         div()
                             .id("btnVersion")
@@ -964,13 +1146,11 @@ impl MainView {
                             .items_center()
                             .gap(u(4.))
                             .text_size(u(fs::SM))
-                            .child(div().mr(u(4.)).child("画面の文字"))
-                            .child(zb("btnZoomOut", "−", pos == 0).tooltip(tip("小さく（Ctrl＋−）")).on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    let st = this.zoom_steps(window);
-                                    let p = st.iter().position(|&v| v == this.zoom).unwrap_or(0);
-                                    if p > 0 {
-                                        this.set_zoom(st[p - 1], window, cx);
+                            .when(!narrow, |d| d.child(div().mr(u(4.)).child("画面の文字")))
+                            .child(zb("btnZoomOut", "−", smallest).tooltip(tip("小さく（Ctrl＋−）")).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    if let Some(v) = this.next_zoom(false, window) {
+                                        this.set_zoom(v, window, cx);
                                     }
                                 },
                             )))
@@ -992,22 +1172,10 @@ impl MainView {
                             )
                             .child(
                                 zb("btnZoomIn", "＋", capped)
-                                    .tooltip(tip(if capped {
-                                        "この窓の大きさでは、これより大きくできません（窓を広げると大きくできます）"
-                                    } else {
-                                        "大きく（Ctrl＋＋）"
-                                    }))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let st = this.zoom_steps(window);
-                                        let p = st.iter().position(|&v| v == this.zoom).unwrap_or(0);
-                                        match st.get(p + 1) {
-                                            Some(&v) => this.set_zoom(v, window, cx),
-                                            None => this.say(
-                                                "この窓の大きさでは、これより大きくできません（窓を広げると大きくできます）",
-                                                false,
-                                                cx,
-                                            ),
-                                        }
+                                    .tooltip(tip(if capped { ZOOM_CAPPED } else { "大きく（Ctrl＋＋）" }))
+                                    .on_click(cx.listener(|this, _, window, cx| match this.next_zoom(true, window) {
+                                        Some(v) => this.set_zoom(v, window, cx),
+                                        None => this.say(ZOOM_CAPPED, false, cx),
                                     })),
                             ),
                     )
@@ -1022,7 +1190,7 @@ impl MainView {
     // ------------------------------------------------------------ 起動の知らせ
 
     fn notices(&self, notes: Vec<(String, String)>, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = self.st["update"]["ready"].as_str().map(|v| format!("ver {v}")).unwrap_or_default();
+        let ready = ver_text(self.st["update"]["ready"].as_str().unwrap_or(""));
         div().flex().flex_col().flex_none().gap(u(6.)).px(u(16.)).py(u(8.)).children(notes.into_iter().map(|(id, text)| {
             let (mark, tone, body): (&str, u32, String) = match id.as_str() {
                 "update" => (
@@ -1090,8 +1258,8 @@ impl MainView {
                     .px(u(16.))
                     .py(u(10.))
                     .rounded(u(10.))
-                    .bg(rgb(if t.err { 0x8a1c22 } else { 0x1d2330 }))
-                    .text_color(rgb(0xffffff))
+                    .bg(rgb(if t.err { pal::TOAST_ERR } else { pal::TOAST }))
+                    .text_color(rgb(pal::ON_FILL))
                     .text_size(u(fs::SM))
                     .shadow_lg()
                     .child(div().child(t.text.clone()))
@@ -1103,7 +1271,7 @@ impl MainView {
                                 .py(u(3.))
                                 .rounded(u(6.))
                                 .border_1()
-                                .border_color(rgb(0xaab1bf))
+                                .border_color(rgb(pal::TOAST_LINE))
                                 .font_weight(FontWeight::BOLD)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| this.undo(u_.clone(), cx)))
@@ -1117,22 +1285,36 @@ impl MainView {
 
 /// 窓へ頼む小さな仕事（結果は知らせで言う）。
 impl MainView {
-    pub(crate) fn act<T: Send + 'static>(
+    /// 裏の糸で窓に頼み、結果（失敗も）を画面の糸で受ける。
+    pub(crate) fn ask<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&dyn crate::api::Backend) -> Result<T, String> + Send + 'static,
-        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        work: impl FnOnce(&dyn Backend) -> Res<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, Res<T>, &mut Context<Self>) + 'static,
     ) {
         let t = run(cx, work);
         cx.spawn(async move |this, cx| {
             let r = t.await;
-            this.update(cx, |me, cx| match r {
-                Ok(v) => done(me, v, cx),
-                Err(e) => me.say(e, true, cx),
-            })
-            .ok();
+            this.update(cx, |me, cx| done(me, r, cx)).ok();
         })
         .detach();
+    }
+
+    /// `ask` のうち、失敗はその文を知らせるだけでよい物。
+    pub(crate) fn act<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&dyn Backend) -> Res<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        self.ask(cx, work, |me, r, cx| match r {
+            Ok(v) => done(me, v, cx),
+            Err(e) => me.say(e, true, cx),
+        });
+    }
+
+    pub(crate) fn open_folder(&mut self, which: Folder, cx: &mut Context<Self>) {
+        self.act(cx, move |b| b.open_folder(which), |_, (), _| {});
     }
 
     pub(crate) fn update_apply(&mut self, cx: &mut Context<Self>) {
@@ -1146,8 +1328,7 @@ impl MainView {
             |me, r, cx| {
                 me.st["shortcut"]["ask"] = json!(false);
                 me.st["shortcut"]["links"] = r["made"].clone();
-                let problems: Vec<String> =
-                    r["problems"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+                let problems = strings(&r["problems"]);
                 if problems.is_empty() {
                     me.say("ショートカットを作りました", false, cx);
                 } else {
@@ -1166,6 +1347,7 @@ impl MainView {
     /// 窓の答え（load）を読み直す。
     pub fn refresh(&mut self, st: Value, cx: &mut Context<Self>) {
         self.st = st;
+        self.sync_capture(cx);
         cx.notify();
     }
 }

@@ -59,6 +59,17 @@ impl Paths {
     pub fn want(&self) -> PathBuf {
         self.root.join("want.json")
     }
+    /// ショートカットの記録
+    pub fn install_record(&self) -> PathBuf {
+        self.root.join("install.json")
+    }
+    /// 配る入口の置き場の控え
+    pub fn entry_record(&self) -> PathBuf {
+        self.root.join("entry.json")
+    }
+    pub fn icons(&self) -> PathBuf {
+        self.root.join("icon")
+    }
     pub fn state(&self) -> PathBuf {
         self.root.join("state.json")
     }
@@ -67,10 +78,25 @@ impl Paths {
     }
 }
 
-/// JSON を読む（先頭の BOM は外す）。無い・読めなければ None。
+/// JSON の中身を読む（メモ帳が付ける先頭の BOM は外す）。
+pub fn parse_json(body: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body))
+}
+
+/// JSON を読む。無い・読めなければ None。
 pub fn read_json(p: &Path) -> Option<Value> {
-    let b = std::fs::read(p).ok()?;
-    serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok()
+    parse_json(&std::fs::read(p).ok()?).ok()
+}
+
+/// 同じ場所か（リンク・短い名前などの書き方の違いは、実際の場所に直して比べる。Windows は大文字・小文字を見ない）。
+pub fn same_place(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (x, y) = (real(a), real(b));
+    if cfg!(windows) {
+        x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase()
+    } else {
+        x == y
+    }
 }
 
 /// JSON を書く（一時ファイル → 名前の付け替え。途中で止まっても前か後のどちらか）。
@@ -120,5 +146,19 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(f.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 1, "一時ファイルを残さない: {left:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 置き場の JSON はほかの人も書ける。深い入れ子で落ちない（serde_json 1.0.157 より前は、部品の内部の名前を使った
+    /// 数十 KB のファイルでスタックがあふれ、起動のたびにアプリごと落ちた。RUSTSEC-2026-0650）。
+    #[test]
+    fn deeply_nested_json_does_not_crash() {
+        let mut body = "1".to_string();
+        for _ in 0..400 {
+            let text = format!("{}{body}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+            body = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        // 読めても断っても、戻ってくればよい（落ちるとプロセスごと止まる）
+        let _ = parse_json(body.as_bytes());
+        assert!(parse_json("[".repeat(100_000).as_bytes()).is_err(), "ふつうの深い入れ子は断る");
     }
 }

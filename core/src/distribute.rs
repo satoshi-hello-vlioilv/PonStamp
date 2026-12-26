@@ -17,7 +17,7 @@ use crate::paths::{now_text, read_json, write_json, Paths};
 use crate::release::{self, Release, Scan, DISTRIBUTE, MARKER, VERSIONS};
 use crate::update::{self, dist_root, extract_zip, manifest, sha256_file, validate_dist, MANIFEST};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 /// だれが（Windows のログイン名と PC 名）。置き場の記録に残す。
@@ -34,9 +34,6 @@ impl Who {
         Who { login: var(&["USERNAME", "USER"]), pc: var(&["COMPUTERNAME", "HOSTNAME"]) }
     }
 }
-
-/// 進み具合を伝える（段・済んだバイト・全部のバイト）。
-pub type Progress<'a> = &'a dyn Fn(&str, u64, u64);
 
 /// 置き場に作るフォルダの名前（設定。空なら既定）。
 #[derive(Debug, Clone, PartialEq)]
@@ -87,38 +84,16 @@ pub fn app_folder(found: &Path, scan: &Scan, layout: &Layout) -> PathBuf {
     scan.newest().and_then(|r| app_dir_of(&r.dir, layout)).unwrap_or(named)
 }
 
-/// 写しながら進み具合を伝える。
-fn copy_with_progress(from: &Path, to: &Path, progress: Progress) -> Result<u64, String> {
-    let total = std::fs::metadata(from).map(|m| m.len()).unwrap_or(0);
-    let mut r = std::fs::File::open(from).map_err(|e| format!("{} を開けません: {e}", from.display()))?;
+/// 置き場へ写し、書き終わるのを待つ（同期するフォルダでも、名前を変える前に中身がそろう）。
+fn copy_synced(from: &Path, to: &Path) -> Result<(), String> {
+    let r = std::fs::File::open(from).map_err(|e| format!("{} を開けません: {e}", from.display()))?;
+    let mut r = BufReader::with_capacity(1 << 20, r); // 共有フォルダへは大きい単位で書く方が速い
     let mut w = std::fs::File::create(to).map_err(|e| format!("{} を書けません: {e}", to.display()))?;
-    let (mut buf, mut done) = (vec![0u8; 1 << 20], 0u64);
-    loop {
-        let n = r.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        w.write_all(&buf[..n]).map_err(|e| format!("置き場へ書けません: {e}"))?;
-        done += n as u64;
-        progress("copy", done, total);
-    }
-    w.sync_all().map_err(|e| e.to_string())?;
-    Ok(done)
+    std::io::copy(&mut r, &mut w).and_then(|_| w.sync_all()).map_err(|e| format!("置き場へ書けません: {e}"))
 }
 
 /// 画面から選んだ ZIP を置き場に置く。→ 置いた版の release.json
-#[allow(clippy::too_many_arguments)] // どこへ（置き場・名前）・何を（ZIP・元の名前・目印）・だれが・進み具合。まとめると呼ぶ側が読みにくくなる
-pub fn place(
-    p: &Paths,
-    found: &Path,
-    layout: &Layout,
-    zip: &Path,
-    source_name: &str,
-    app_id: &str,
-    who: &Who,
-    progress: Progress,
-) -> Result<Value, String> {
-    progress("check", 0, 0);
+pub fn place(p: &Paths, found: &Path, layout: &Layout, zip: &Path, source_name: &str, app_id: &str, who: &Who) -> Result<Value, String> {
     let work = p.work();
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let tmp = work.join(format!("place-check-{}", std::process::id()));
@@ -154,8 +129,7 @@ pub fn place(
         std::fs::create_dir_all(&placing).map_err(|e| format!("置き場にフォルダを作れません（{}）: {e}", placing.display()))?;
         let zip_name = release::zip_name(&name, &version);
         let sha = sha256_file(zip).map_err(|e| e.to_string())?;
-        copy_with_progress(zip, &placing.join(&zip_name), progress)?;
-        progress("finish", 0, 0);
+        copy_synced(zip, &placing.join(&zip_name))?;
         if sha256_file(&placing.join(&zip_name)).map_err(|e| e.to_string())? != sha {
             return Err("置き場へ写した ZIP の指紋が元と違います（写す途中で壊れました）".to_string());
         }
@@ -286,7 +260,7 @@ pub fn entry_folder(me: &Path, app_id: &str) -> Option<PathBuf> {
 pub fn install_from_entry(p: &Paths, folder: &Path, app_id: &str, progress: &dyn Fn(&str)) -> Result<String, String> {
     let d = read_json(&folder.join(DISTRIBUTE)).ok_or("配る版の覚え（distribute.json）を読めません")?;
     let version = d["version"].as_str().unwrap_or("").to_string();
-    let _ = write_json(&entry_record(p), &json!({"dir": folder, "at": now_text()}));
+    let _ = write_json(&p.entry_record(), &json!({"dir": folder, "at": now_text()}));
     let _ = write_json(&p.want(), &d);
     if update::dist_version(&p.app()).as_deref() == Some(version.as_str()) {
         return Ok(version);
@@ -300,19 +274,16 @@ pub fn install_from_entry(p: &Paths, folder: &Path, app_id: &str, progress: &dyn
     Ok(version)
 }
 
-fn entry_record(p: &Paths) -> PathBuf {
-    p.root.join("entry.json")
-}
-
 /// 控えた入口の置き場（更新の置き場の後ろの候補にする）。
 pub fn remembered_entry(p: &Paths) -> Option<PathBuf> {
-    read_json(&entry_record(p))?["dir"].as_str().map(PathBuf::from)
+    read_json(&p.entry_record())?["dir"].as_str().map(PathBuf::from)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::paths::tmp;
+    use std::io::Write;
 
     const ID: &str = "local.test.app";
 
@@ -338,27 +309,23 @@ mod tests {
         let (rels, p) = (d.join("Releases"), Paths::new(&d.join("local")));
         std::fs::create_dir_all(&rels).unwrap();
         let who = Who { login: "maint".into(), pc: "PC1".into() };
-        let none = |_: &str, _: u64, _: u64| {};
         let lay = Layout::new("", "", "App");
         let versions = rels.join("App").join("versions");
         make_zip(&d.join("a.zip"), "1.10.0", "exe-1", ID);
-        let r = place(&p, &rels, &lay, &d.join("a.zip"), "a.zip", ID, &who, &none).unwrap();
+        let r = place(&p, &rels, &lay, &d.join("a.zip"), "a.zip", ID, &who).unwrap();
         assert_eq!((r["version"].as_str(), r["placedBy"].as_str()), (Some("1.10.0"), Some("maint")));
         assert!(versions.join("1.10.0").join(MARKER).is_file(), "置き場\\アプリ名\\versions\\版");
-        assert!(place(&p, &rels, &lay, &d.join("a.zip"), "a.zip", ID, &who, &none).unwrap_err().contains("もう置いて"), "同じ版は置かない");
+        assert!(place(&p, &rels, &lay, &d.join("a.zip"), "a.zip", ID, &who).unwrap_err().contains("もう置いて"), "同じ版は置かない");
         make_zip(&d.join("other.zip"), "1.0.0", "x", "other.app");
-        assert!(
-            place(&p, &rels, &lay, &d.join("other.zip"), "o.zip", ID, &who, &none).unwrap_err().contains("このアプリ"),
-            "ほかのアプリは断る"
-        );
+        assert!(place(&p, &rels, &lay, &d.join("other.zip"), "o.zip", ID, &who).unwrap_err().contains("このアプリ"), "ほかのアプリは断る");
         std::fs::write(d.join("junk.zip"), "not a zip").unwrap();
-        assert!(place(&p, &rels, &lay, &d.join("junk.zip"), "j.zip", ID, &who, &none).is_err(), "ZIP でない物は断る");
+        assert!(place(&p, &rels, &lay, &d.join("junk.zip"), "j.zip", ID, &who).is_err(), "ZIP でない物は断る");
         let left: Vec<_> = std::fs::read_dir(&versions).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 1, "途中の物を残さない: {left:?}");
         assert_eq!(release::scan(&rels, ID).newest().unwrap().version, "1.10.0", "各 PC の取り込みにそのまま通る");
         // 配る・前の版へ戻す
         make_zip(&d.join("b.zip"), "1.10.1", "exe-2", ID);
-        place(&p, &rels, &lay, &d.join("b.zip"), "b.zip", ID, &who, &none).unwrap();
+        place(&p, &rels, &lay, &d.join("b.zip"), "b.zip", ID, &who).unwrap();
         let s = set_distributed(&rels, &lay, "1.10.1", ID, &who).unwrap();
         assert!(s["notes"].as_array().unwrap().is_empty(), "{s}");
         let entry = rels.join("App").join("App.exe");
@@ -399,10 +366,9 @@ mod tests {
         let (rels, p) = (d.join("Releases"), Paths::new(&d.join("local")));
         std::fs::create_dir_all(&rels).unwrap();
         let who = Who::default();
-        let none = |_: &str, _: u64, _: u64| {};
         // 前の形（1.1 まで）: 版をアプリのフォルダの直下に置いていた。そのまま見つかり、配れる
         make_zip(&d.join("a.zip"), "1.0.0", "exe-1", ID);
-        place(&p, &rels, &Layout::new("", "", "App"), &d.join("a.zip"), "a.zip", ID, &who, &none).unwrap();
+        place(&p, &rels, &Layout::new("", "", "App"), &d.join("a.zip"), "a.zip", ID, &who).unwrap();
         std::fs::rename(rels.join("App").join("versions").join("1.0.0"), rels.join("App").join("1.0.0")).unwrap();
         let def = Layout::new("", "", "App");
         assert_eq!(app_folder(&rels, &release::scan(&rels, ID), &def), rels.join("App"), "前の形の版の隣がアプリのフォルダ");
@@ -411,13 +377,13 @@ mod tests {
         set_distributed(&rels, &def, "1.0.0", ID, &who).unwrap();
         // 次に置く版は versions の下（名前を決めていなければ、今あるアプリのフォルダを使い続ける）
         make_zip(&d.join("b.zip"), "1.1.0", "exe-2", ID);
-        place(&p, &rels, &def, &d.join("b.zip"), "b.zip", ID, &who, &none).unwrap();
+        place(&p, &rels, &def, &d.join("b.zip"), "b.zip", ID, &who).unwrap();
         assert!(rels.join("App").join("versions").join("1.1.0").join(MARKER).is_file());
         // 名前を決めた: アプリのフォルダ・版を置くフォルダがその名前で作られる
         std::thread::sleep(std::time::Duration::from_millis(1100)); // 配る版の覚えは秒で比べる（あとで決めた方が効く）
         let named = Layout::new("電子印", "版", "App");
         make_zip(&d.join("c.zip"), "1.2.0", "exe-3", ID);
-        place(&p, &rels, &named, &d.join("c.zip"), "c.zip", ID, &who, &none).unwrap();
+        place(&p, &rels, &named, &d.join("c.zip"), "c.zip", ID, &who).unwrap();
         assert!(rels.join("電子印").join("版").join("1.2.0").join(MARKER).is_file(), "置き場\\電子印\\版\\1.2.0");
         set_distributed(&rels, &named, "1.2.0", ID, &who).unwrap();
         assert!(rels.join("電子印").join("App.exe").is_file(), "配る入口も、決めた名前のアプリのフォルダへ");
@@ -429,7 +395,7 @@ mod tests {
         // 更新の置き場にアプリのフォルダそのものを書いた: その中に版を置くフォルダを作る（アプリのフォルダを二重に作らない）
         let app = rels.join("電子印");
         make_zip(&d.join("e.zip"), "1.3.0", "exe-4", ID);
-        place(&p, &app, &named, &d.join("e.zip"), "e.zip", ID, &who, &none).unwrap();
+        place(&p, &app, &named, &d.join("e.zip"), "e.zip", ID, &who).unwrap();
         assert!(app.join("版").join("1.3.0").join(MARKER).is_file());
         let _ = std::fs::remove_dir_all(&d);
     }

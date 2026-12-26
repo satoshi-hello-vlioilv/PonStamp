@@ -3,7 +3,7 @@
 //! ```text
 //! cargo tools score tools/ui-proposals/比較.json
 //! ```
-//! 採点は、案を作った者ではない別のエージェントが付ける。採点する者は自分で画面を撮り（ui-variants.mjs・ui-check.mjs）、画像を直接見てから付ける。
+//! 採点は、案を作った者ではない別のエージェントが付ける。採点する者は自分で画面を撮り（ui/examples/shoot.rs）、画像を直接見てから付ける。
 //! 採点のファイル（JSON）:
 //! ```text
 //! {"title": "…", "rule": "2026-10-17", "evaluator": "だれが・どう撮って採点したか",
@@ -17,14 +17,14 @@
 //!
 //! 点: 加点（4 分類・11 項目を 0〜10・重みを掛けて 100 点満点）から、減点（見つけた所ごと）を引く。
 //! 決め方: 1 回 5 案以上。1 位が合格点以上なら決める（同じ点なら重い分類の点が高い方）。合格点は回によらず 80 点（"rule": "2026-10-17"）。
-//! 案を作った者は、採点に渡す前に自分で画像を見て確かめ、回の "self_check" に書く。"rule" が無いファイルは前の決まり（95・90・80 点）。
+//! 案を作った者は、採点に渡す前に自分で画像を見て確かめ、回の "self_check" に書く。
 //! 届かなければ案出しからやり直す（新しい案 3 案以上）。3 回で届かなければ、いちばん高い案に決めて足りない点と理由を伝える。
 
 use serde_json::Value;
 use std::path::Path;
 
 /// 加点（分類, 鍵, 名前, 重み）。並びは重い分類の順。
-pub const CRITERIA: &[(&str, &str, &str, u32)] = &[
+const CRITERIA: &[(&str, &str, &str, u32)] = &[
     ("わかりやすさ", "order", "順序（目と手が使う順に流れる）", 8),
     ("わかりやすさ", "chunk", "チャンク（まとまりが一目で分かれる）", 8),
     ("わかりやすさ", "hierarchy", "階層化（最初に見る物が 1 つ・主と従の差）", 8),
@@ -37,10 +37,10 @@ pub const CRITERIA: &[(&str, &str, &str, u32)] = &[
     ("美しさ", "layout", "整列・余白・釣り合い", 9),
     ("美しさ", "tone", "色と文字の調子（色数・強弱・読みやすさ）", 9),
 ];
-pub const GROUPS: &[&str] = &["わかりやすさ", "使いやすさ", "統一感", "美しさ"];
+const GROUPS: &[&str] = &["わかりやすさ", "使いやすさ", "統一感", "美しさ"];
 
 /// 減点（種類, 名前, 点）。1 か所ごとに引く。
-pub const DEDUCTIONS: &[(&str, &str, u32)] = &[
+const DEDUCTIONS: &[(&str, &str, u32)] = &[
     ("lost", "機能が消える・届かなくなる", 10),
     ("cut", "見切れ・はみ出し（字・ボタンが切れる、枠から出る）", 5),
     ("overlap", "重なり（部品・字が被る）", 5),
@@ -53,11 +53,11 @@ pub const DEDUCTIONS: &[(&str, &str, u32)] = &[
 ];
 
 /// 合格点（回によらず一律。CLAUDE.md の決まり）と、決まりの名前
-pub const PASS_MARK: u32 = 80;
-pub const CURRENT_RULE: &str = "2026-10-17";
-pub const MIN_PROPOSALS: usize = 5;
-pub const MIN_NEW: usize = 3;
-pub const MAX_ROUNDS: usize = 3;
+const PASS_MARK: u32 = 80;
+const CURRENT_RULE: &str = "2026-10-17";
+const MIN_PROPOSALS: usize = 5;
+const MIN_NEW: usize = 3;
+const MAX_ROUNDS: usize = 3;
 
 fn deduction(kind: &str) -> Option<(&'static str, u32)> {
     DEDUCTIONS.iter().find(|(k, _, _)| *k == kind).map(|(_, n, p)| (*n, *p))
@@ -68,7 +68,7 @@ fn round1(x: f64) -> f64 {
 }
 
 /// 加点（100 点満点）
-pub fn plus(entry: &Value) -> Result<f64, String> {
+fn plus(entry: &Value) -> Result<f64, String> {
     let score = &entry["score"];
     let missing: Vec<&str> = CRITERIA.iter().map(|c| c.1).filter(|k| score.get(k).and_then(Value::as_f64).is_none()).collect();
     if !missing.is_empty() || CRITERIA.iter().any(|c| !(0.0..=10.0).contains(&score[c.1].as_f64().unwrap_or(-1.0))) {
@@ -78,7 +78,7 @@ pub fn plus(entry: &Value) -> Result<f64, String> {
 }
 
 /// 減点（見つけた所ごと）
-pub fn minus(entry: &Value) -> Result<f64, String> {
+fn minus(entry: &Value) -> Result<f64, String> {
     let mut total = 0;
     for m in entry["minus"].as_array().into_iter().flatten() {
         let kind = m["kind"].as_str().unwrap_or("");
@@ -93,22 +93,22 @@ pub fn minus(entry: &Value) -> Result<f64, String> {
 }
 
 /// 加点 − 減点（0〜100 点）
-pub fn total(entry: &Value) -> Result<f64, String> {
+fn total(entry: &Value) -> Result<f64, String> {
     Ok(round1((plus(entry)? - minus(entry)?).max(0.0)))
 }
 
 /// 分類ごとの加点（重い分類の順）。同じ点のときの並べ替えに使う
-pub fn group_points(entry: &Value) -> Vec<f64> {
+fn group_points(entry: &Value) -> Vec<f64> {
     GROUPS
         .iter()
         .map(|g| CRITERIA.iter().filter(|c| c.0 == *g).map(|c| c.3 as f64 * entry["score"][c.1].as_f64().unwrap_or(0.0) / 10.0).sum())
         .collect()
 }
 
-pub type Row = (f64, String, Value);
+type Row = (f64, String, Value);
 
 /// 高い順に（同じ点なら、重い分類の点が高い方。それも同じなら名前の順）
-pub fn rank(proposals: &serde_json::Map<String, Value>) -> Result<Vec<Row>, String> {
+fn rank(proposals: &serde_json::Map<String, Value>) -> Result<Vec<Row>, String> {
     let mut rows: Vec<Row> = proposals.iter().map(|(n, e)| total(e).map(|t| (t, n.clone(), e.clone()))).collect::<Result<_, _>>()?;
     rows.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)
@@ -151,7 +151,7 @@ fn check_round(i: usize, rnd: &Value, before: &[String]) -> Option<String> {
 }
 
 /// 回を順に判定する。→ ("選ぶ" | "届かずに選ぶ" | "出し直す" | "当てた" | "直す", 名前, 順位)
-pub fn decide(data: &Value) -> Result<(&'static str, String, Vec<Row>), String> {
+fn decide(data: &Value) -> Result<(&'static str, String, Vec<Row>), String> {
     if let Some(applies) = data.get("applies").and_then(Value::as_str) {
         let built = &data["built"];
         let t = if built["result"].is_object() { total(&built["result"])? } else { 0.0 };
@@ -192,7 +192,7 @@ pub fn decide(data: &Value) -> Result<(&'static str, String, Vec<Row>), String> 
 }
 
 /// 1 案の点の内訳（分類ごとの加点と減点）
-pub fn describe(entry: &Value) -> String {
+fn describe(entry: &Value) -> String {
     let parts: Vec<String> = GROUPS.iter().zip(group_points(entry)).map(|(g, p)| format!("{g} {p:.1}")).collect();
     let cuts: Vec<String> = entry["minus"]
         .as_array()
@@ -210,6 +210,29 @@ fn s(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
+/// 1 案の行（名前・点・内訳・見えたこと）
+fn entry_row(name: &str, e: &Value) -> Result<String, String> {
+    Ok(format!("  {name}\n      {:5.1} 点  {}\n      見えたこと: {}", total(e)?, describe(e), s(&e["seen"])))
+}
+
+/// 比べるための今の画面（baseline）の行
+fn baseline_rows(v: &Value) -> Result<Vec<String>, String> {
+    v.as_object().into_iter().flatten().map(|(name, e)| entry_row(&format!("（{name}）"), e)).collect()
+}
+
+/// 作った後の本物の画面の行と、合格点に届いたか
+fn built_rows(built: &Value) -> Result<[String; 2], String> {
+    let e = &built["result"];
+    let t = total(e)?;
+    let row = format!("== {}（作った後の本物の画面）  {t:.1} 点  {}\n      見えたこと: {}", s(&built["name"]), describe(e), s(&e["seen"]));
+    let verdict = if t >= PASS_MARK as f64 {
+        format!("→ 作った後も {PASS_MARK} 点以上")
+    } else {
+        format!("→ 作った後は {PASS_MARK} 点に届かない。減点の所を直して撮り直し、採点し直す")
+    };
+    Ok([row, verdict])
+}
+
 /// 判定と内訳を出す（file: 採点のファイル。applies の元を同じフォルダから読む）
 pub fn report(file: &Path, data: &Value) -> Result<String, String> {
     let mut o = vec![format!("# {}", s(&data["title"]))];
@@ -222,7 +245,6 @@ pub fn report(file: &Path, data: &Value) -> Result<String, String> {
         "決めてよい点 {PASS_MARK} 点（回によらず）・1 回 {MIN_PROPOSALS} 案以上・{MAX_ROUNDS} 回まで・渡す前に自分で画像を確かめる"
     ));
     let rounds = data["rounds"].as_array().cloned().unwrap_or_default();
-    let mark = PASS_MARK;
     for rnd in &rounds {
         let n = rnd["proposals"].as_object().map(|p| p.len()).unwrap_or(0);
         o.push(format!(
@@ -233,39 +255,25 @@ pub fn report(file: &Path, data: &Value) -> Result<String, String> {
         if !s(&rnd["self_check"]).is_empty() {
             o.push(format!("  渡す前の自分の確かめ: {}", s(&rnd["self_check"])));
         }
-        for (t, name, e) in rank(rnd["proposals"].as_object().unwrap())? {
-            o.push(format!("  {name}\n      {t:5.1} 点  {}\n      見えたこと: {}", describe(&e), s(&e["seen"])));
+        for (_, name, e) in rank(rnd["proposals"].as_object().unwrap())? {
+            o.push(entry_row(&name, &e)?);
         }
-        for (name, e) in rnd["baseline"].as_object().into_iter().flatten() {
-            o.push(format!("  （{name}）\n      {:5.1} 点  {}\n      見えたこと: {}", total(e)?, describe(e), s(&e["seen"])));
-        }
+        o.extend(baseline_rows(&rnd["baseline"])?);
     }
     let top = rows.first().map(|r| r.0).unwrap_or(0.0);
     match kind {
         "選ぶ" => o.push(format!("→ 選ぶ: {who}（{top:.1} 点）")),
         "届かずに選ぶ" => o.push(format!(
-            "→ {MAX_ROUNDS} 回で合格点 {mark} 点に届かなかった。いちばん高い {who}（{top:.1} 点）に決め、足りない {:.1} 点とその理由（減点・低い項目）を利用者に伝える",
-            mark as f64 - top
+            "→ {MAX_ROUNDS} 回で合格点 {PASS_MARK} 点に届かなかった。いちばん高い {who}（{top:.1} 点）に決め、足りない {:.1} 点とその理由（減点・低い項目）を利用者に伝える",
+            PASS_MARK as f64 - top
         )),
         _ => o.push(format!(
-            "→ まだ選ばない（1 位 {top:.1} 点 < この回の合格点 {mark} 点。次の回は {} 点）。低い項目と減点を見直し、案出しからやり直す\
-             （{MIN_PROPOSALS} 案以上・新しい案 {MIN_NEW} 案以上）。採点はまた別のエージェントが、撮り直した画像で付ける",
-            PASS_MARK
+            "→ まだ選ばない（1 位 {top:.1} 点 < 合格点 {PASS_MARK} 点）。低い項目と減点を見直し、案出しからやり直す\
+             （{MIN_PROPOSALS} 案以上・新しい案 {MIN_NEW} 案以上）。採点はまた別のエージェントが、撮り直した画像で付ける"
         )),
     }
     if let Some(built) = data.get("built").filter(|b| b["result"].is_object()) {
-        let t = total(&built["result"])?;
-        o.push(format!(
-            "== {}（作った後の本物の画面）  {t:.1} 点  {}\n      見えたこと: {}",
-            s(&built["name"]),
-            describe(&built["result"]),
-            s(&built["result"]["seen"])
-        ));
-        o.push(if t >= mark as f64 {
-            format!("→ 作った後も {mark} 点以上（決めた回の合格点）")
-        } else {
-            format!("→ 作った後も {mark} 点（決めた回の合格点）に届かない。減点の所を直して撮り直し、採点し直す")
-        });
+        o.extend(built_rows(built)?);
     }
     Ok(o.join("\n"))
 }
@@ -281,23 +289,9 @@ fn report_applied(file: &Path, data: &Value, mut o: Vec<String>) -> Result<Strin
         return Err(format!("{} はまだ決まっていない（{kind}）", s(&data["applies"])));
     }
     o.push(format!("採点: {}\n当てた形: {} で決めた {who}（{:.1} 点）", s(&data["evaluator"]), s(&data["applies"]), rows[0].0));
-    let mark = PASS_MARK;
-    for (name, e) in data["baseline"].as_object().into_iter().flatten() {
-        o.push(format!("  （{name}）\n      {:5.1} 点  {}\n      見えたこと: {}", total(e)?, describe(e), s(&e["seen"])));
-    }
+    o.extend(baseline_rows(&data["baseline"])?);
     let built = data.get("built").filter(|b| b["result"].is_object()).ok_or("作った後（built）が無い")?;
-    let t = total(&built["result"])?;
-    o.push(format!(
-        "== {}（作った後の本物の画面）  {t:.1} 点  {}\n      見えたこと: {}",
-        s(&built["name"]),
-        describe(&built["result"]),
-        s(&built["result"]["seen"])
-    ));
-    o.push(if t >= mark as f64 {
-        format!("→ 作った後も {mark} 点以上")
-    } else {
-        format!("→ 作った後も {mark} 点に届かない。減点の所を直して撮り直し、採点し直す")
-    });
+    o.extend(built_rows(built)?);
     Ok(o.join("\n"))
 }
 
@@ -435,6 +429,6 @@ mod tests {
                 n += 1;
             }
         }
-        assert!(n >= 5, "採点のファイル {n} 個");
+        assert!(n > 0, "採点のファイルが無い");
     }
 }

@@ -1,8 +1,8 @@
-//! PonStamp（電子印メーカー）の窓（GPUI）。設計は docs/DESIGN.md。
+//! PonStamp（画面キャプチャと電子印）の窓（GPUI）。設計は docs/DESIGN.md。
 //!
 //! 役割の分け方:
 //!   - 画面（ps_ui。GPUI で描く）: 印を描く・設定を選ぶ。窓へは `Backend` の口だけで話す
-//!   - この exe: 窓・通知領域の常駐・1 つだけ起動・保存（解像度つき PNG）・クリップボード・Windows 起動時の常駐・
+//!   - この exe: 窓・通知領域の常駐・1 つだけ起動・画面を撮る（screen・hotkeys・snipkey・snap）・保存（解像度つき PNG）・クリップボード・Windows 起動時の常駐・
 //!     ショートカット・右クリックのメニュー・配布と更新・自己診断
 //!
 //! 起動の流れ（LotScope と同じ形。update.rs）:
@@ -14,12 +14,18 @@
 mod autostart;
 mod backend;
 mod clip;
+mod hotkeys;
 mod lnk;
 mod locate;
 mod proc;
+#[cfg(windows)]
+mod reg;
+mod screen;
 mod selftest;
 mod shellmenu;
 mod single;
+mod snap;
+mod snipkey;
 mod toast;
 mod tray;
 mod updater;
@@ -28,9 +34,13 @@ mod winctl;
 use gpui::{px, size, App, AppContext as _, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use locate::log;
 use ps_core::brand::{brand, version};
-use ps_core::paths::Paths;
+use ps_core::paths::{same_place, Paths};
+use ps_core::shot::Screen;
 use ps_core::store::Store;
 use ps_core::{distribute, install, update};
+use ps_ui::api::{Folder, Take};
+use ps_ui::on_main;
+use ps_ui::shell::MIN_VIEW;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
@@ -46,9 +56,6 @@ const QUIT_DELAY: Duration = Duration::from_millis(150);
 const HANDED_PATIENCE: Duration = Duration::from_secs(15);
 /// 窓の見回りの間（裏の糸・通知領域・2 つ目の窓からの頼みを、窓の糸で受ける）。
 const TICK: Duration = Duration::from_millis(100);
-/// 通知領域・窓の絵（作るとき build.rs が app/stamp.ico の中の 256px の PNG を取り出す）。
-#[cfg(windows)]
-const ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
 
 /// 窓の糸へ頼む物（裏の糸・通知領域・2 つ目の窓から）。
 pub enum Cmd {
@@ -59,6 +66,16 @@ pub enum Cmd {
     /// 画面の右下に小さな知らせ
     Toast(String),
     Quit,
+    /// 撮る間、窓をどける（知らせは出さない）
+    Away,
+    /// 画面を写し終えた（inside: この窓のボタンから撮った）
+    Grabbed {
+        take: Take,
+        inside: bool,
+        screens: Result<Vec<Screen>, String>,
+    },
+    /// 範囲・窓を選んで撮る（Windows のキーから）
+    Snip,
     /// 登録した印をコピーする（"last" か番号）
     Copy(String),
     /// 更新の状態が変わった
@@ -93,8 +110,10 @@ pub struct Ctx {
     /// 起動のときの知らせ（写せなかった・取り込めなかった等）。画面が出す
     pub notes: Mutex<Vec<String>>,
     pub selftest: Option<PathBuf>,
-    /// 右クリックのメニューから起こされたとき、画面が出たらコピーする印（--copy <番号 | last>）
-    pub pending_copy: Mutex<Option<String>>,
+    /// 効かなかったショートカットキー（設定のキー → 理由）
+    pub hotkey_problems: Mutex<Value>,
+    /// 頼み事つきで起こされたとき、画面が出たらすること（request の字）
+    pub pending: Mutex<Option<String>>,
 }
 
 impl Ctx {
@@ -107,8 +126,9 @@ impl Ctx {
         }
     }
 
-    pub fn output_dir(&self) -> PathBuf {
-        PathBuf::from(self.store.load()["outputDir"].as_str().unwrap_or(""))
+    /// 保存先（電子印・画面キャプチャ）。
+    pub fn folder(&self, which: Folder) -> PathBuf {
+        PathBuf::from(self.store.load()[which.key()].as_str().unwrap_or(""))
     }
 
     /// 置き場に作るフォルダの名前（設定の「アプリのフォルダ」「版を置くフォルダ」。空なら既定）。
@@ -127,17 +147,33 @@ impl Ctx {
         json!({"on": on, "can": self.installed || self.dev, "registered": reg})
     }
 
+    /// Windows の画面キャプチャのキーに登録する中身。
+    pub fn snip_entry(&self) -> snipkey::Entry<'static> {
+        static EXE: OnceLock<PathBuf> = OnceLock::new();
+        let exe = EXE.get_or_init(|| self.entry_exe());
+        snipkey::Entry { app: &brand().name, about: &brand().subtitle, exe, icon: shortcut_icon(&self.paths) }
+    }
+
     /// 右クリックのメニューを今の登録した印で書き直す（この PC のアプリ・開発のときだけ。自己診断では触らない）。
     pub fn sync_shell_menu(&self) {
         if !(self.installed || self.dev) || self.selftest.is_some() {
             return;
         }
         let st = self.store.load();
-        let names: Vec<String> =
-            st["presets"].as_array().map(|a| a.iter().filter_map(|p| p["name"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-        let rows = shellmenu::entries(&self.entry_exe(), st["last"].is_object(), &names, tray::PRESETS_IN_MENU);
+        let rows = shellmenu::entries(&self.entry_exe(), st["last"].is_object(), &tray::preset_names(&st), tray::PRESETS_IN_MENU);
         if let Err(e) = shellmenu::sync(&brand().name, shortcut_icon(&self.paths), &rows) {
             log(&format!("MENU {e}"));
+        }
+    }
+
+    /// ショートカットキーを、いまの設定で届け出る（pause なら休ませる）。
+    pub fn apply_hotkeys(&self, pause: bool) {
+        let problems = hotkeys::apply(&self.store.load(), pause);
+        if !pause {
+            for e in problems.as_object().into_iter().flatten().filter_map(|(_, e)| e.as_str()) {
+                log(&format!("HOTKEY {e}"));
+            }
+            *self.hotkey_problems.lock().unwrap() = problems;
         }
     }
 
@@ -176,7 +212,7 @@ fn dev_mode(me: &Path) -> bool {
             .any(|d| d.file_name().is_some_and(|n| n == "target") && d.parent().is_some_and(|p| p.join("Cargo.toml").is_file()))
 }
 
-/// 次の窓へ渡す引数（常駐で起こされたら、次も窓を出さない。右クリックのメニューから起こされたら、何をコピーするかも渡す）。
+/// 次の窓へ渡す引数（常駐で起こされたら、次も窓を出さない。頼み事つきで起こされたら、その頼みも渡す）。
 fn pass_args() -> Vec<String> {
     let mut out = vec![];
     if has_arg(autostart::TRAY_ARG) {
@@ -185,11 +221,27 @@ fn pass_args() -> Vec<String> {
     if let Some(which) = copy_arg() {
         out.extend([shellmenu::COPY_ARG.to_string(), which]);
     }
+    if has_arg(snipkey::SNIP_ARG) {
+        out.push(snipkey::SNIP_ARG.to_string());
+    }
     out
 }
 
 fn copy_arg() -> Option<String> {
     shellmenu::copy_target(&std::env::args().collect::<Vec<_>>())
+}
+
+/// 頼み事つきで起こされたか（右クリックのメニューからのコピー・Windows のキーからの撮影）。窓は出さない。
+fn asked() -> Option<String> {
+    copy_arg().map(|which| format!("copy:{which}")).or_else(|| has_arg(snipkey::SNIP_ARG).then(|| snipkey::REQUEST.to_string()))
+}
+
+/// もう開いている窓に頼む（頼み事が無ければ「前に出て」。常駐で起こされた 2 つ目は何も頼まない）。
+fn ask_running(root: &Path) {
+    log("START ほかの窓が開いているので、頼んで閉じます");
+    let request = asked().unwrap_or_else(|| if has_arg(autostart::TRAY_ARG) { "tray".into() } else { String::new() });
+    winctl::let_front();
+    single::wake(root, &request);
 }
 
 /// exe を、この exe が終わるのを待つ印つきで起こす。
@@ -259,6 +311,11 @@ fn hand_off(p: &Paths, me: &Path, notes: &mut Vec<String>) -> bool {
     match update::plan(p, me, &b.exe, &b.app_id, false) {
         update::Step::Stay => false,
         update::Step::Handoff => match update::copy_for_run(p, me) {
+            // 同じ版がもう動いている: 写しを開くまでもなく、ここで頼む（開くと、前の窓が終わるのを待つ間だけ遅れる）
+            Ok(copy) if single::busy(&p.root) && proc::running(&b.exe).iter().any(|(_, exe)| same_place(exe, &copy)) => {
+                ask_running(&p.root);
+                true
+            }
             Ok(copy) => spawn_waiting(&copy).map_err(|e| log(&format!("START 写しを開けないので、入口のまま開きます: {e}"))).is_ok(),
             Err(e) => {
                 log(&format!("START 版ごとの写しを作れないので、入口のまま開きます: {e}"));
@@ -377,6 +434,11 @@ fn settle(ctx: &Arc<Ctx>) {
             let _ = autostart::set(name, true, &ctx.entry_exe());
             log("AUTOSTART 常駐の指す先をこの PC の入口に直しました");
         }
+        match snipkey::repair(&ctx.snip_entry()) {
+            Ok(true) => log("SNIPKEY 登録の指す先をこの PC の入口に直しました"),
+            Ok(false) => {}
+            Err(e) => log(&format!("SNIPKEY {e}")),
+        }
     });
 }
 
@@ -396,16 +458,16 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
         }
         let quit = cx.update(|cx| {
             if !opened {
-                // 画面が出た（確かめの合図）: 入れ替えた直後の版を「起動できた」とする。右クリックのメニューから起こされていれば、頼まれた印をコピーする
+                // 画面が出た（確かめの合図）: 入れ替えた直後の版を「起動できた」とする。頼み事つきで起こされていれば、それをする
                 opened = true;
                 if ctx.installed {
                     update::confirm(&ctx.paths);
                 }
-                if let Some(which) = ctx.pending_copy.lock().unwrap().take() {
-                    cmds.push(Cmd::Copy(which));
+                if let Some(req) = ctx.pending.lock().unwrap().take() {
+                    cmds.extend(request_cmd(&req));
                 }
                 if ctx.selftest.is_some() {
-                    selftest::start(ctx.clone(), win, cx);
+                    selftest::start(ctx.clone(), cx);
                 }
             }
             let mut quit = false;
@@ -414,9 +476,7 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                     Cmd::Show => {
                         let _ = cx.update_window(win, |_, window, cx| {
                             winctl::show(window);
-                            if let Some(v) = ps_ui::scenes::try_main_view(cx) {
-                                v.update(cx, |me, cx| me.on_shown(window, cx));
-                            }
+                            on_main(cx, |me, cx| me.on_shown(window, cx));
                         });
                     }
                     Cmd::Hide => {
@@ -426,20 +486,23 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                             toast::show(cx, "通知領域（右下の ^ の中）で動いています。終了は右クリックから");
                         }
                     }
+                    Cmd::Away => {
+                        let _ = cx.update_window(win, |_, window, _| winctl::hide(window));
+                    }
+                    Cmd::Grabbed { take, inside, screens } => snap::grabbed(win, take, inside, screens, cx),
                     Cmd::Toast(t) => toast::show(cx, &t),
                     Cmd::Quit => {
                         log("EXIT 終了");
                         quit = true;
                     }
+                    Cmd::Snip => {
+                        std::thread::spawn(|| snap::grab_now(Take::Region));
+                    }
                     Cmd::Copy(which) => {
-                        if let Some(v) = ps_ui::scenes::try_main_view(cx) {
-                            v.update(cx, |me, cx| me.copy_for(&which, cx));
-                        }
+                        on_main(cx, |me, cx| me.copy_for(&which, cx));
                     }
                     Cmd::Update(st) => {
-                        if let Some(v) = ps_ui::scenes::try_main_view(cx) {
-                            v.update(cx, |me, cx| me.set_update(st, cx));
-                        }
+                        on_main(cx, |me, cx| me.set_update(st, cx));
                         if let Some(t) = &tray {
                             t.refresh(&ctx);
                         }
@@ -448,10 +511,8 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                         if let Some(t) = &tray {
                             t.refresh(&ctx);
                         }
-                        if let Some(v) = ps_ui::scenes::try_main_view(cx) {
-                            let st = ps_ui::api::api(cx).0.load();
-                            v.update(cx, |me, cx| me.refresh(st, cx));
-                        }
+                        let st = ps_ui::api::api(cx).0.load();
+                        on_main(cx, |me, cx| me.refresh(st, cx));
                     }
                 }
             }
@@ -475,6 +536,7 @@ fn request_cmd(req: &str) -> Vec<Cmd> {
     match req {
         "tray" => vec![],
         "" => vec![Cmd::Show],
+        snipkey::REQUEST => vec![Cmd::Snip],
         r => match r.strip_prefix("copy:") {
             Some(which) => vec![Cmd::Copy(which.to_string())],
             None => vec![Cmd::Show],
@@ -507,14 +569,7 @@ fn main() {
     match single::acquire_within(&root, if handed { HANDED_PATIENCE } else { Duration::ZERO }) {
         Ok(Some(i)) => single::hold(i),
         Ok(None) => {
-            // もう開いている: その窓に頼んで終わる（常駐で起こされた 2 つ目は何もしない。右クリックのメニューからなら、コピーを頼む）
-            log("START ほかの窓が開いているので、頼んで閉じます");
-            let request = match copy_arg() {
-                Some(which) => format!("copy:{which}"),
-                None if has_arg(autostart::TRAY_ARG) => "tray".to_string(),
-                None => String::new(),
-            };
-            single::wake(&root, &request);
+            ask_running(&root);
             return;
         }
         Err(e) => log(&format!("START 1 つだけ起動の印を握れません（そのまま開きます）: {e}")),
@@ -542,11 +597,12 @@ fn main() {
         me,
         installed,
         dev,
-        tray_only: (has_arg(autostart::TRAY_ARG) || copy_arg().is_some()) && selftest.is_none(),
+        tray_only: (has_arg(autostart::TRAY_ARG) || asked().is_some()) && selftest.is_none(),
         version: current,
         notes: Mutex::new(notes),
         selftest,
-        pending_copy: Mutex::new(copy_arg()),
+        hotkey_problems: Mutex::new(json!({})),
+        pending: Mutex::new(asked()),
     });
     if start(&ctx) {
         return;
@@ -556,6 +612,7 @@ fn main() {
     // 更新の状態が変わったら、画面へ知らせ、通知領域のメニューを作り直す
     ctx.updater.listen(|st| send(Cmd::Update(st.clone())));
     ctx.sync_shell_menu();
+    ctx.apply_hotkeys(false);
     if ctx.selftest.is_some() {
         selftest::arm(ctx.clone());
     }
@@ -571,7 +628,7 @@ fn main() {
         let opts = WindowOptions {
             titlebar: Some(TitlebarOptions { title: Some(format!("{} — {}", b.name, b.subtitle).into()), ..Default::default() }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(900.), px(620.))),
+            window_min_size: Some(size(px(MIN_VIEW.0), px(MIN_VIEW.1))),
             app_id: Some(b.app_id.clone()),
             show: !ctx.tray_only,
             ..Default::default()
@@ -615,6 +672,7 @@ mod tests {
     fn requests_from_a_second_window_become_commands() {
         assert!(matches!(request_cmd("").as_slice(), [Cmd::Show]));
         assert!(request_cmd("tray").is_empty());
+        assert!(matches!(request_cmd(snipkey::REQUEST).as_slice(), [Cmd::Snip]));
         assert!(matches!(request_cmd("copy:2").as_slice(), [Cmd::Copy(w)] if w == "2"));
         assert!(matches!(request_cmd("copy:last").as_slice(), [Cmd::Copy(w)] if w == "last"));
     }

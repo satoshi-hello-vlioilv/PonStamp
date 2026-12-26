@@ -153,8 +153,7 @@ impl Updater {
             update::Pick::Stay(why) => {
                 // いまの版が最新なら、取り込みかけの別の版は捨てる（配る版が戻された等）
                 if why.is_none() && update::staged(&self.paths).is_some() {
-                    let _ = std::fs::remove_dir_all(self.paths.stage());
-                    let _ = std::fs::remove_file(self.paths.stage_record());
+                    update::drop_stage(&self.paths);
                 }
                 return self.set(match why {
                     Some(w) => json!({"state": "latest", "detail": w}),
@@ -198,7 +197,7 @@ impl Updater {
         std::fs::create_dir_all(self.paths.work()).map_err(|e| e.to_string())?;
         let dl = self.paths.work().join(format!("place-{}.zip", std::process::id()));
         std::fs::write(&dl, body).map_err(|e| format!("受け取った ZIP を書けません: {e}"))?;
-        let r = distribute::place(&self.paths, &found, layout, &dl, file_name, &b.app_id, &Who::here(), &|_, _, _| {});
+        let r = distribute::place(&self.paths, &found, layout, &dl, file_name, &b.app_id, &Who::here());
         let _ = std::fs::remove_file(&dl);
         self.wake();
         r

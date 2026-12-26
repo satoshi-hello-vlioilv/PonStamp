@@ -1,4 +1,4 @@
-//! 日付の書式（版 1.5 までの app/js/stamp.js の formatDate・legacyDateTpl と同じ決まり）。
+//! 日付の書式。
 //!
 //! 書式は Excel の表示形式と同じ記号で書く（事務で見慣れた型。記号の外の字はそのまま出す。記号の字をそのまま出すときは "" で囲む）:
 //!   yyyy 2026・yy 26・e 8（和暦の年）・ee 08・g R・gg 令・ggg 令和・m 11・mm 11（2 桁）・d 4・dd 04・aaa 水・aaaa 水曜日
@@ -146,7 +146,7 @@ mod tests {
         NaiveDate::from_ymd_opt(y, m, dd).unwrap()
     }
 
-    /// 記号ごとの値（大文字も同じ・"…" の中はそのまま）。tools/date-eval.mjs の 1 項目目と同じ。
+    /// 記号ごとの値（大文字も同じ・"…" の中はそのまま）。
     #[test]
     fn every_token_has_its_value() {
         let day = d(2026, 11, 4); // 水曜日

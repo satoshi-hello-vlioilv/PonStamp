@@ -42,7 +42,7 @@ jobs:
       - name: 画面の撮影（全場面・Vulkan の lavapipe）
         run: |
           cargo run --locked -q -p ponstamp-ui --example shoot -- "$RUNNER_TEMP/shots" --sizes 1536x864,1280x720
-          cargo run --locked -q -p ponstamp-ui --example shoot -- "$RUNNER_TEMP/shots-first" --sizes 1280x720 --first --scenes mitome,settings
+          cargo run --locked -q -p ponstamp-ui --example shoot -- "$RUNNER_TEMP/shots-first" --sizes 1280x720 --first --scenes home,mitome,settings
       - name: 自己診断（本物の窓・Vulkan の lavapipe）
         run: |
           export PONSTAMP_LOCAL_ROOT="$RUNNER_TEMP/root" PONSTAMP_SELFTEST="$RUNNER_TEMP/selftest.json" PONSTAMP_AUTOSTART_DIR="$RUNNER_TEMP/autostart"

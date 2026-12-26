@@ -2,15 +2,22 @@
 //!
 //! 窓（exe）と撮影の道具（examples/shoot.rs）が同じ画面を使う。
 //!   - theme: 色と文字の決まり
-//!   - shell: 画面の枠組み
+//!   - shell: 画面の枠組みと状態（home＝はじめの画面・電子印〈panel・stage・rail〉・capture＝画面キャプチャ・dialogs・settings）
+//!   - overlay・card: 窓とは別に出す物（撮る所を選ぶ幕・撮り終えた知らせの札）
+//!   - api: 窓への問い合わせの口（本物は exe、作り物は demo）
 
-/// 部品の絵の置き場（窓と撮影の道具が、アプリを作るときに渡す。無いと gpui-component の絵が描かれない）。
-pub use gpui_kit_assets::Assets;
+/// 部品の絵の置き場（窓と撮影の道具が、アプリを作るときに渡す。無いと絵が描かれない）。
+pub use icons::Assets;
 
 pub mod api;
+pub mod capture;
+pub mod card;
 pub mod demo;
 mod dialogs;
-mod imaging;
+mod home;
+pub mod icons;
+pub mod imaging;
+pub mod overlay;
 mod panel;
 mod rail;
 pub mod scenes;
@@ -21,11 +28,18 @@ pub mod theme;
 pub mod widgets;
 
 use gpui::{App, AppContext, Context, Entity, Global, Window};
+use shell::MainView;
 
 /// 画面の根の中の `MainView`（場面を動かす・窓から更新を知らせる入口）。
-pub struct MainHandle(pub Entity<shell::MainView>);
+struct MainHandle(Entity<MainView>);
 
 impl Global for MainHandle {}
+
+/// 画面があれば動かす（まだ無ければ None）。
+pub fn on_main<T>(cx: &mut App, f: impl FnOnce(&mut MainView, &mut Context<MainView>) -> T) -> Option<T> {
+    let v = cx.try_global::<MainHandle>()?.0.clone();
+    Some(v.update(cx, f))
+}
 
 /// 部品集・色の準備。窓を開く前に 1 度。
 pub fn init(cx: &mut App) {
@@ -40,14 +54,11 @@ pub fn connect(cx: &mut App, backend: std::sync::Arc<dyn api::Backend>) {
     cx.set_global(api::Api(backend));
 }
 
-/// 画面の根（部品集の Root の中に枠組み）。
-pub fn main_root(window: &mut Window, cx: &mut Context<gpui_component::Root>) -> gpui_component::Root {
-    let v = cx.new(|cx| shell::MainView::new(window, cx));
-    cx.set_global(MainHandle(v.clone()));
-    gpui_component::Root::new(v, window, cx)
-}
-
-/// 画面の根を新しく作る（窓を開くとき・撮影の道具）。
+/// 画面の根（部品集の Root の中に枠組み）を新しく作る（窓を開くとき・撮影の道具）。
 pub fn main_view(window: &mut Window, cx: &mut App) -> Entity<gpui_component::Root> {
-    cx.new(|cx| main_root(window, cx))
+    cx.new(|cx| {
+        let v = cx.new(|cx| MainView::new(window, cx));
+        cx.set_global(MainHandle(v.clone()));
+        gpui_component::Root::new(v, window, cx)
+    })
 }

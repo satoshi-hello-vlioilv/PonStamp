@@ -11,11 +11,12 @@
 //! release は手で書かない。ui/Cargo.toml・Cargo.lock の窓の版もこの版にそろえる（--release が書き換える）。
 
 use crate::repo::{read_text, write_text};
+use ps_core::pack::files_under;
 use ps_core::release::parse_version;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-/// 配る物: 画面と窓の作り（説明・試験・道具は含めない）。末尾の `/**` は下のフォルダも、`/*` はそのフォルダの直下だけ。
+/// 配る物: 画面と窓の作り（説明・試験・道具は含めない）。末尾の `/**` はその下のすべて。
 const RELEASE_GLOBS: &[&str] =
     &["app/**", "core/src/**", "core/Cargo.toml", "ui/src/**", "ui/build.rs", "ui/Cargo.toml", "Cargo.toml", "Cargo.lock"];
 /// version.json 自身は含めない（release を書くと要約が変わるため）。
@@ -24,49 +25,23 @@ const RELEASE_SKIP: &[&str] = &["app/version.json"];
 const LOCK_PACKAGE: &str = "name = \"ponstamp-ui\"\nversion = ";
 
 #[cfg(test)]
-pub const HOW: &str =
-    "app/version.json の version を上げて changelog の先頭に 1 件足し、`cargo tools release --release` で記録してください\
+const HOW: &str = "app/version.json の version を上げて changelog の先頭に 1 件足し、`cargo tools release --release` で記録してください\
                        （まだ配っていない版を直しただけなら `cargo tools release --amend`）。";
-
-fn walk(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.is_file() {
-            out.push(p);
-        } else if deep && p.is_dir() {
-            walk(&p, true, out);
-        }
-    }
-}
 
 /// 配る物のファイル（リポジトリからの道「/」区切り → 場所）。道の名前順。
 pub fn release_files(repo: &Path) -> Vec<(String, PathBuf)> {
-    let mut found = vec![];
+    let mut out = vec![];
     for pattern in RELEASE_GLOBS {
-        if let Some(dir) = pattern.strip_suffix("/**") {
-            walk(&repo.join(dir), true, &mut found);
-        } else if let Some(dir) = pattern.strip_suffix("/*") {
-            walk(&repo.join(dir), false, &mut found);
-        } else if repo.join(pattern).is_file() {
-            found.push(repo.join(pattern));
+        match pattern.strip_suffix("/**") {
+            Some(dir) => {
+                let files = files_under(&repo.join(dir)).unwrap_or_default();
+                out.extend(files.into_iter().map(|(rel, p)| (format!("{dir}/{rel}"), p)));
+            }
+            None => out.extend(Some(repo.join(pattern)).filter(|p| p.is_file()).map(|p| (pattern.to_string(), p))),
         }
     }
-    let mut out: Vec<(String, PathBuf)> = found
-        .into_iter()
-        .map(|p| {
-            let rel = p
-                .strip_prefix(repo)
-                .unwrap_or(&p)
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            (rel, p)
-        })
-        .filter(|(rel, _)| !RELEASE_SKIP.contains(&rel.as_str()))
-        .collect();
+    out.retain(|(rel, _)| !RELEASE_SKIP.contains(&rel.as_str()));
     out.sort();
-    out.dedup_by(|a, b| a.0 == b.0);
     out
 }
 
@@ -104,7 +79,7 @@ pub fn release_digest(repo: &Path) -> String {
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         match rel.as_str() {
             "ui/Cargo.toml" => body = replace_first_quoted(&text(&body), "version = ", None).0.into_bytes(),
-            "Cargo.lock" => body = without_lock_version(&text(&body)).into_bytes(),
+            "Cargo.lock" => body = with_lock_version(&text(&body), "").into_bytes(),
             _ => {}
         }
         h.update(rel.as_bytes());
@@ -112,22 +87,18 @@ pub fn release_digest(repo: &Path) -> String {
         h.update(&body);
         h.update([0]);
     }
-    h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+    format!("{:x}", h.finalize())[..16].to_string()
 }
 
-fn without_lock_version(lock: &str) -> String {
-    match lock.find(LOCK_PACKAGE) {
-        Some(i) => {
-            let start = i + LOCK_PACKAGE.len();
-            let end = lock[start..].find('\n').map(|e| start + e).unwrap_or(lock.len());
-            format!("{}{}", &lock[..start], &lock[end..])
-        }
-        None => lock.to_string(),
-    }
+/// Cargo.lock の窓の版の行の値を with に置き換える（行が無ければそのまま）。
+fn with_lock_version(lock: &str, with: &str) -> String {
+    let Some(start) = lock.find(LOCK_PACKAGE).map(|i| i + LOCK_PACKAGE.len()) else { return lock.to_string() };
+    let end = lock[start..].find('\n').map_or(lock.len(), |e| start + e);
+    format!("{}{with}{}", &lock[..start], &lock[end..])
 }
 
 /// ui/Cargo.toml の version をそろえる（Cargo.lock の窓の版も）。
-pub fn sync_build_versions(repo: &Path, version: &str) -> Result<(), String> {
+fn sync_build_versions(repo: &Path, version: &str) -> Result<(), String> {
     // 改行は LF にそろえて探し、元の改行（Windows の取り出しは CRLF）で書き戻す
     let edit = |rel: &str, prefix: &str| -> Result<(), String> {
         let path = repo.join(rel);
@@ -141,11 +112,7 @@ pub fn sync_build_versions(repo: &Path, version: &str) -> Result<(), String> {
     edit("ui/Cargo.toml", "version = ")?;
     let lock = repo.join("Cargo.lock");
     if let Ok((text, crlf)) = read_text(&lock) {
-        if let Some(i) = text.find(LOCK_PACKAGE) {
-            let start = i + LOCK_PACKAGE.len();
-            let end = text[start..].find('\n').map(|e| start + e).unwrap_or(text.len());
-            write_text(&lock, &format!("{}\"{version}\"{}", &text[..start], &text[end..]), crlf)?;
-        }
+        write_text(&lock, &with_lock_version(&text, &format!("\"{version}\"")), crlf)?;
     }
     Ok(())
 }

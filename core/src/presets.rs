@@ -1,4 +1,4 @@
-//! 登録した印の並び（版 1.5 までの app/js/presets.js と同じ決まり）。画面にも窓にも依らない。
+//! 登録した印の並び。画面にも窓にも依らない。
 //!
 //! どれも元の並びを変えず、新しい並びを返す。番号がおかしい・名前が空などは Err（利用者に見せる日本語）。
 //! 並びの順は、通知領域・右クリックのメニューの順と Ctrl+1〜9 の番号でもある。
@@ -46,8 +46,16 @@ fn check(list: &[Preset], i: usize) -> Result<(), String> {
     }
 }
 
+/// i 番目を確かめてから、写した並びを edit で直す。
+fn edited(list: &[Preset], i: usize, edit: impl FnOnce(&mut Vec<Preset>)) -> Result<Vec<Preset>, String> {
+    check(list, i)?;
+    let mut out = list.to_vec();
+    edit(&mut out);
+    Ok(out)
+}
+
 /// 名前を整える（前後の空白を除き、長すぎれば切る）。空なら Err。
-pub fn clean_name(name: &str) -> Result<String, String> {
+fn clean_name(name: &str) -> Result<String, String> {
     let n: String = name.trim().chars().take(NAME_MAX).collect();
     if n.is_empty() {
         Err("名前が空です".into())
@@ -58,8 +66,7 @@ pub fn clean_name(name: &str) -> Result<String, String> {
 
 /// i 番目を、いまの印 s で上書き（名前はそのまま）。
 pub fn overwrite(list: &[Preset], i: usize, s: &Settings) -> Result<Vec<Preset>, String> {
-    check(list, i)?;
-    Ok(list.iter().enumerate().map(|(k, p)| if k == i { Preset { name: p.name.clone(), s: s.clone() } } else { p.clone() }).collect())
+    edited(list, i, |l| l[i].s = s.clone())
 }
 
 /// i 番目の名前を変える。ほかの印と同じ名前は断る（同じ名前は、どれを呼ぶか分からなくなる）。
@@ -69,24 +76,23 @@ pub fn rename(list: &[Preset], i: usize, name: &str) -> Result<Vec<Preset>, Stri
     if list.iter().enumerate().any(|(k, p)| k != i && p.name == n) {
         return Err(format!("「{n}」はもうあります。別の名前にしてください"));
     }
-    Ok(list.iter().enumerate().map(|(k, p)| if k == i { Preset { name: n.clone(), s: p.s.clone() } } else { p.clone() }).collect())
+    edited(list, i, |l| l[i].name = n)
 }
 
 /// i 番目を d（-1 = 上・+1 = 下）だけ動かす。端を越えるなら、そのままの並び。
 pub fn move_by(list: &[Preset], i: usize, d: i32) -> Result<Vec<Preset>, String> {
-    check(list, i)?;
-    let j = i as i64 + i64::from(d);
-    let mut out = list.to_vec();
-    if j >= 0 && (j as usize) < list.len() {
-        out.swap(i, j as usize);
-    }
-    Ok(out)
+    edited(list, i, |l| {
+        if let Some(j) = i.checked_add_signed(d as isize).filter(|&j| j < l.len()) {
+            l.swap(i, j);
+        }
+    })
 }
 
 /// i 番目を消す。
 pub fn remove(list: &[Preset], i: usize) -> Result<Vec<Preset>, String> {
-    check(list, i)?;
-    Ok(list.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, p)| p.clone()).collect())
+    edited(list, i, |l| {
+        l.remove(i);
+    })
 }
 
 /// いまの印を新しく足す（同じ名前があれば Err。上書きは overwrite で明示する）。

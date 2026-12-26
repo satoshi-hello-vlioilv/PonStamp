@@ -4,8 +4,13 @@ use crate::shell::{MainView, Metrics};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn_small, dismiss, float_below, menu_item, menu_list, tip};
 use gpui::prelude::*;
-use gpui::{div, img, rgb, AnyElement, Context, FontWeight, IntoElement, ObjectFit, Window};
+use gpui::{div, img, rgb, AnyElement, Context, Div, FontWeight, IntoElement, ObjectFit, Stateful, Window};
 use ps_core::presets;
+
+/// 札の中の小さいボタン。
+fn card_btn(id: String, label: &'static str) -> Stateful<Div> {
+    btn_small(id, label).px(u(8.)).py(u(3.)).font_weight(FontWeight::BOLD).text_size(u(fs::XS))
+}
 
 impl MainView {
     pub(crate) fn rail(&mut self, m: &Metrics, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -13,7 +18,7 @@ impl MainView {
         let dirty = self.is_changed();
         let loaded = self.loaded;
         let card_w = (m.rail - 20.0 - 8.0) / 2.0;
-        let list: Vec<Option<AnyElement>> = (0..self.presets.len())
+        let list: Vec<AnyElement> = (0..self.presets.len())
             .map(|i| {
                 let p = self.presets[i].clone();
                 let thumb = self.thumb(&p);
@@ -44,44 +49,32 @@ impl MainView {
                             .child(div().overflow_hidden().whitespace_nowrap().child(p.name.clone()))
                             .when(on && dirty, |d| d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child("登録した形"))),
                     );
-                let copy = btn_small(format!("cp-{i}"), "コピー")
-                    .px(u(8.))
-                    .py(u(3.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(u(fs::XS))
+                let copy = card_btn(format!("cp-{i}"), "コピー")
                     .tooltip(tip(if n > 0 {
                         format!("登録した形でコピー（Ctrl+{n}）")
                     } else {
                         "登録した形でコピー".to_string()
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.copy_preset(i, cx)));
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy_preset(i, false, cx)));
                 let open = self.menu == Some(i);
                 let items = self.menu_items(i, cx);
                 let more = div()
                     .relative()
                     .flex_none()
-                    .child(
-                        btn_small(format!("more-{i}"), "直す ▾")
-                            .px(u(8.))
-                            .py(u(3.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(u(fs::XS))
-                            .tooltip(tip("名前・並べ替え・削除"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.menu = if this.menu == Some(i) { None } else { Some(i) };
-                                cx.notify();
-                            })),
-                    )
+                    .child(card_btn(format!("more-{i}"), "直す ▾").tooltip(tip("名前・並べ替え・削除")).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.menu = if this.menu == Some(i) { None } else { Some(i) };
+                            cx.notify();
+                        },
+                    )))
                     .when(open, |d| {
-                        d.child(dismiss(window, {
-                            let me = cx.entity();
-                            move |_, cx| {
-                                me.update(cx, |this, cx| {
-                                    this.menu = None;
-                                    cx.notify();
-                                })
-                            }
-                        }))
+                        d.child(dismiss(
+                            window,
+                            cx.listener(|this, _, _, cx| {
+                                this.menu = None;
+                                cx.notify();
+                            }),
+                        ))
                         .child(float_below(true, menu_list("presetMenu", items)))
                     });
                 let card = div()
@@ -90,33 +83,27 @@ impl MainView {
                     .border_1()
                     .border_color(rgb(if on { pal::ACCENT } else { pal::CHIP_LINE }))
                     .bg(rgb(pal::PANEL));
-                Some(
-                    if wide {
-                        card.w(u(card_w))
-                            .flex_col()
-                            .gap(u(6.))
-                            .p(u(8.))
-                            .child(div().flex().items_start().justify_between().child(
-                                div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(if n > 0 {
-                                    n.to_string()
-                                } else {
-                                    String::new()
-                                }),
-                            ))
-                            .child(load)
-                            .child(div().flex().items_center().justify_between().gap(u(6.)).child(copy).child(more))
-                    } else {
-                        card.w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(u(8.))
-                            .px(u(8.))
-                            .py(u(6.))
-                            .child(load)
-                            .child(div().flex().items_center().gap(u(6.)).child(copy).child(more))
-                    }
-                    .into_any_element(),
-                )
+                if wide {
+                    card.w(u(card_w))
+                        .flex_col()
+                        .gap(u(6.))
+                        .p(u(8.))
+                        .child(div().flex().items_start().justify_between().child(
+                            div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(if n > 0 { n.to_string() } else { String::new() }),
+                        ))
+                        .child(load)
+                        .child(div().flex().items_center().justify_between().gap(u(6.)).child(copy).child(more))
+                } else {
+                    card.w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(8.))
+                        .px(u(8.))
+                        .py(u(6.))
+                        .child(load)
+                        .child(div().flex().items_center().gap(u(6.)).child(copy).child(more))
+                }
+                .into_any_element()
             })
             .collect();
         div()
@@ -134,7 +121,7 @@ impl MainView {
             .border_r_1()
             .border_color(rgb(pal::LINE))
             .child(div().px(u(6.)).text_size(u(fs::SM)).font_weight(FontWeight::BOLD).text_color(rgb(pal::MUTED)).child("登録した印"))
-            .child(div().flex().flex_wrap().gap(u(8.)).children(list.into_iter().flatten()))
+            .child(div().flex().flex_wrap().gap(u(8.)).children(list))
             .child(
                 btn_small("btnAddPreset", "＋ いまの印を登録")
                     .w_full()
@@ -161,29 +148,24 @@ impl MainView {
         let last = i + 1 >= self.presets.len();
         let name = self.presets.get(i).map(|p| p.name.clone()).unwrap_or_default();
         let sep = || div().h(gpui::px(1.)).my(u(4.)).bg(rgb(pal::LINE)).into_any_element();
+        let step = |id: &str, text: &'static str, off: bool, by: i32| {
+            menu_item(format!("pm-{id}-{i}"), text, off, false)
+                .when(!off, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        let next = presets::move_by(&this.presets, i, by);
+                        this.change_list(next, None, false, cx);
+                    }))
+                })
+                .into_any_element()
+        };
         vec![
             menu_item(format!("pm-name-{i}"), "名前を変える…", false, false)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_name_dialog(Some(i), window, cx)))
                 .into_any_element(),
             sep(),
-            menu_item(format!("pm-prev-{i}"), "前へ", i == 0, false)
-                .when(i > 0, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        let next = presets::move_by(&this.presets, i, -1);
-                        this.change_list(next, None, false, cx);
-                    }))
-                })
-                .into_any_element(),
-            menu_item(format!("pm-next-{i}"), "後ろへ", last, false)
-                .when(!last, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        let next = presets::move_by(&this.presets, i, 1);
-                        this.change_list(next, None, false, cx);
-                    }))
-                })
-                .into_any_element(),
+            step("prev", "前へ", i == 0, -1),
+            step("next", "後ろへ", last, 1),
             sep(),
             menu_item(format!("pm-del-{i}"), "削除", false, true)
                 .on_click(cx.listener(move |this, _, _, cx| {

@@ -1,15 +1,18 @@
-//! 設定の窓（版 1.5 までの app/js/settings.js）: 保存とコピー・起動・更新・配布（配る人向け）・このアプリについて。
+//! 設定の窓: 画面キャプチャ（ショートカットキー・保存先）・電子印（保存先・解像度）・起動・更新・配布（配る人向け）・このアプリについて。
 //! 窓（exe）とは `Backend` だけで話す。
 
-use crate::api::run;
+use crate::api::{strings, Folder};
 use crate::shell::{Dialog, MainView};
 use crate::theme::{fs, mono_font, pal, u};
-use crate::widgets::{btn_primary_small, btn_small, hint, tip};
+use crate::widgets::{btn_primary_small, btn_quiet, btn_small, hint, keycap, switch, tip};
 use gpui::prelude::*;
-use gpui::{div, rgb, AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window};
-use gpui_component::input::{Input, InputEvent};
+use gpui::{div, rgb, AnyElement, Context, Entity, FontWeight, IntoElement, KeyDownEvent, PathPromptOptions, Window};
+use gpui_component::input::{Input, InputEvent, InputState};
+use ps_core::hotkey::{Action, Hotkey, ACTIONS};
+use ps_core::release::newer;
 use ps_core::stamp::settings::DPIS;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
+use std::path::PathBuf;
 
 /// 版の見せ方（どこでも同じ言葉: ver 1.3.0）。版が無ければ —。
 pub fn ver_text(v: &str) -> String {
@@ -18,19 +21,6 @@ pub fn ver_text(v: &str) -> String {
     } else {
         format!("ver {v}")
     }
-}
-
-/// 版を数で比べる（1.10.0 は 1.9.0 より新しい）。a が古ければ負。
-pub fn compare_versions(a: &str, b: &str) -> i64 {
-    let n = |s: &str| -> Vec<i64> { s.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
-    let (x, y) = (n(a), n(b));
-    for i in 0..3 {
-        let (p, q) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
-        if p != q {
-            return p - q;
-        }
-    }
-    0
 }
 
 /// バイト数を読みやすく（1.2 MB）。
@@ -63,13 +53,18 @@ fn update_line(u: &Value) -> (u32, &'static str, String) {
     match st {
         "ready" => (pal::FOCUS, "↑", format!("{} を取り込みました。開き直すと新しい版になります", ver("ready"))),
         "latest" => {
-            (0x1a7f4b, "✓", u["detail"].as_str().map(str::to_string).unwrap_or_else(|| format!("いまの版 {} が最新です", ver("current"))))
+            (pal::GOOD, "✓", u["detail"].as_str().map(str::to_string).unwrap_or_else(|| format!("いまの版 {} が最新です", ver("current"))))
         }
         "checking" | "idle" => (pal::MUTED, "…", "置き場を確かめています…".into()),
         "staging" => (pal::MUTED, "…", format!("新しい版 {} を取り込んでいます…", u["detail"].as_str().unwrap_or(""))),
         "error" => (pal::ACCENT, "!", u["problem"].as_str().unwrap_or("確かめられませんでした").to_string()),
         _ => (pal::MUTED, "–", u["detail"].as_str().unwrap_or("更新は確かめていません").to_string()),
     }
+}
+
+/// 選ぶ窓（ファイルかフォルダを 1 つ）の決まり。
+fn pick_one(directories: bool, prompt: &'static str) -> PathPromptOptions {
+    PathPromptOptions { files: !directories, directories, multiple: false, prompt: Some(prompt.into()) }
 }
 
 fn sec(title: &str, rows: Vec<AnyElement>) -> AnyElement {
@@ -87,7 +82,7 @@ fn row(name: &str, ctl: Vec<AnyElement>) -> AnyElement {
         .flex()
         .items_start()
         .gap(u(12.))
-        .child(div().flex_none().w(u(110.)).pt(u(6.)).text_size(u(fs::SM)).text_color(rgb(pal::MUTED)).child(name.to_string()))
+        .child(div().flex_none().w(u(150.)).pt(u(6.)).text_size(u(fs::SM)).text_color(rgb(pal::MUTED)).child(name.to_string()))
         .child(div().flex().flex_col().flex_1().min_w_0().gap(u(6.)).children(ctl))
         .into_any_element()
 }
@@ -96,12 +91,18 @@ fn line(children: Vec<AnyElement>) -> AnyElement {
     div().flex().flex_wrap().items_center().gap(u(8.)).children(children).into_any_element()
 }
 
+/// 選ぶ窓の答えから、選んだ物（やめた・開けなかったなら None）。
+fn first_path<E1, E2>(answer: Result<Result<Option<Vec<PathBuf>>, E1>, E2>) -> Option<PathBuf> {
+    answer.ok()?.ok()??.into_iter().next()
+}
+
 impl MainView {
     /// 設定の窓を開くとき、入力欄に窓の答えを入れる。
     pub(crate) fn sync_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let get = |k: &str| self.st[k].as_str().unwrap_or("").to_string();
         for (input, v) in [
             (self.in_out.clone(), get("outputDir")),
+            (self.in_capture.clone(), get("captureDir")),
             (self.in_source.clone(), get("updateSource")),
             (self.in_relf.clone(), get("releaseFolder")),
             (self.in_verf.clone(), get("versionsFolder")),
@@ -112,30 +113,83 @@ impl MainView {
         }
     }
 
+    /// 保存先の入力欄。
+    fn folder_input(&self, which: Folder) -> Entity<InputState> {
+        match which {
+            Folder::Stamp => self.in_out.clone(),
+            Folder::Capture => self.in_capture.clone(),
+        }
+    }
+
     /// 保存先の入力が確定したとき。
-    pub(crate) fn commit_out(&mut self, cx: &mut Context<Self>) {
-        let v = self.in_out.read(cx).value().to_string();
-        if v == self.st["outputDir"].as_str().unwrap_or("") {
+    fn commit_folder(&mut self, which: Folder, cx: &mut Context<Self>) {
+        let v = self.folder_input(which).read(cx).value().to_string();
+        if v == self.st[which.key()].as_str().unwrap_or("") {
             return;
         }
-        let patch = Map::from_iter([("outputDir".to_string(), json!(v))]);
+        self.put_settings([(which.key(), v)], "保存先を変えました", |_, _| {}, cx);
+    }
+
+    // ---------- ショートカットキー
+
+    /// 新しい組み合わせを打ち始める・やめる。打つ間は、いまのキーを休ませる。
+    pub(crate) fn record_hotkey(&mut self, which: Option<&'static str>, cx: &mut Context<Self>) {
+        self.recording = which;
+        let on = which.is_some();
+        self.act(cx, move |b| b.pause_hotkeys(on), |_, (), _| {});
+        cx.notify();
+    }
+
+    /// 打たれたキーを、その事のショートカットキーにする（Esc でやめる。使えない組み合わせなら理由を言って、打ち直しを待つ）。
+    pub(crate) fn record_key(&mut self, which: &'static str, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let m = ev.keystroke.modifiers;
+        if ev.keystroke.key == "escape" {
+            return self.record_hotkey(None, cx);
+        }
+        match Hotkey::new(m.control, m.alt, m.shift, m.platform, &ev.keystroke.key) {
+            Ok(k) => {
+                self.record_hotkey(None, cx);
+                self.set_hotkey(which, k.to_string(), cx);
+            }
+            Err(e) => self.say(e, true, cx),
+        }
+    }
+
+    fn set_hotkey(&mut self, which: &'static str, v: String, cx: &mut Context<Self>) {
+        self.put_settings([(which, v)], "ショートカットキーを変えました", |me, cx| me.sync_capture(cx), cx);
+    }
+
+    /// 設定を書き、窓が覚えた値を画面の控えに写して知らせる。
+    fn put_settings<const N: usize>(
+        &mut self,
+        values: [(&'static str, String); N],
+        said: &'static str,
+        then: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let keys = values.each_ref().map(|(k, _)| *k);
         self.act(
             cx,
-            move |b| b.set_settings(patch),
-            |me, r, cx| {
-                me.st["outputDir"] = r["outputDir"].clone();
-                me.say("保存先を変えました", false, cx);
+            move |b| b.set_settings(values.into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect()),
+            move |me, r, cx| {
+                for k in keys.into_iter().chain(["hotkeyProblems"]) {
+                    me.st[k] = r[k].clone();
+                }
+                me.say(said, false, cx);
+                then(me, cx);
             },
         );
     }
 
     pub(crate) fn bind_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.subscribe_in(&self.in_out, window, |this, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.commit_out(cx);
-            }
-        })
-        .detach();
+        for which in [Folder::Stamp, Folder::Capture] {
+            cx.subscribe_in(&self.folder_input(which), window, move |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_folder(which, cx);
+                }
+            })
+            .detach();
+        }
         cx.subscribe_in(&self.in_pname, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) && this.dialog == Dialog::Name {
                 this.confirm_name(window, cx);
@@ -144,31 +198,27 @@ impl MainView {
         .detach();
     }
 
-    /// フォルダを選ぶ窓（選んだら done に渡す）。
-    fn pick_folder(&mut self, done: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("保存先のフォルダを選ぶ".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                if let Some(p) = paths.first() {
-                    let p = p.display().to_string();
-                    this.update(cx, |me, cx| done(me, p, cx)).ok();
-                }
-            }
+    /// 「参照…」: 選んだフォルダを保存先の欄に入れ、打ち込んだときと同じ道で保存する。
+    fn pick_folder(&mut self, which: Folder, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(pick_one(true, "保存先のフォルダを選ぶ"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(dir) = first_path(rx.await) else { return };
+            this.update_in(cx, |me, window, cx| {
+                me.folder_input(which).update(cx, |st, cx| st.set_value(dir.display().to_string(), window, cx));
+                me.commit_folder(which, cx);
+            })
+            .ok();
         })
         .detach();
     }
 
-    pub(crate) fn settings_body(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn settings_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_col()
             .gap(u(22.))
             .p(u(18.))
+            .child(self.set_capture(cx))
             .child(self.set_output(cx))
             .child(self.set_startup(cx))
             .child(self.set_update_sec(cx))
@@ -177,27 +227,160 @@ impl MainView {
             .into_any_element()
     }
 
-    // ---------- 保存とコピー
+    /// 保存先の行（打ち込む・選ぶ・開く）。
+    fn folder_row(&self, name: &str, which: Folder, cx: &mut Context<Self>) -> AnyElement {
+        let pick = btn_small(format!("btnPick-{}", which.key()), "参照…")
+            .on_click(cx.listener(move |this, _, window, cx| this.pick_folder(which, window, cx)));
+        let open =
+            btn_small(format!("btnOpen-{}", which.key()), "開く").on_click(cx.listener(move |this, _, _, cx| this.open_folder(which, cx)));
+        let input = div().flex_1().min_w(u(240.)).child(Input::new(&self.folder_input(which)));
+        row(name, vec![line(vec![input.into_any_element(), pick.into_any_element(), open.into_any_element()])])
+    }
+
+    // ---------- 画面キャプチャ
+    fn set_capture(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = ACTIONS.iter().map(|a| self.hotkey_row(a, cx)).collect();
+        rows.push(row(
+            "",
+            vec![hint("ほかのアプリを使っている間も効きます（通知領域に常駐している間）。押して、使いたいキーを打つと変わります。")
+                .into_any_element()],
+        ));
+        rows.extend(self.snip_key_row(cx));
+        rows.push(self.folder_row("保存先", Folder::Capture, cx));
+        sec("画面キャプチャ", rows)
+    }
+
+    /// ショートカットキーの 1 行: 押すと打ち込みを待つ札・キーを外す・初めに戻す。
+    fn hotkey_row(&self, a: &'static Action, cx: &mut Context<Self>) -> AnyElement {
+        let now = self.st[a.key].as_str().unwrap_or("").to_string();
+        let rec = self.recording == Some(a.key);
+        let (id, off, changed) = (a.key, now.is_empty(), now != a.default);
+        let field = div()
+            .id(format!("{id}-field"))
+            .flex()
+            .items_center()
+            .w(u(256.))
+            .h(u(32.))
+            .px(u(10.))
+            .rounded(u(7.))
+            .border_1()
+            .border_color(rgb(if rec { pal::FOCUS } else { pal::LINE }))
+            .text_size(u(fs::SM))
+            .cursor_pointer()
+            .hover(|s| s.border_color(rgb(pal::MUTED)))
+            .tooltip(tip("押して、使いたいキーを打つ"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus.clone(), cx);
+                this.record_hotkey(if rec { None } else { Some(a.key) }, cx);
+            }))
+            .child(match (rec, off) {
+                (true, _) => div().text_color(rgb(pal::FOCUS)).child("キーを打ってください（Esc でやめる）"),
+                (_, true) => div().text_color(rgb(pal::MUTED)).child("なし（押してキーを決める）"),
+                _ => keycap(&now),
+            });
+        let mut ctl = vec![field.into_any_element()];
+        if !off {
+            let b = btn_small(format!("{id}-off"), "キーを外す")
+                .on_click(cx.listener(move |this, _, _, cx| this.set_hotkey(a.key, String::new(), cx)));
+            ctl.push(b.into_any_element());
+        }
+        if changed {
+            let b = btn_quiet(format!("{id}-reset"), format!("初めに戻す（{}）", a.default));
+            ctl.push(b.on_click(cx.listener(move |this, _, _, cx| this.set_hotkey(a.key, a.default.into(), cx))).into_any_element());
+        }
+        let mut lines = vec![line(ctl)];
+        if let Some(e) = self.st["hotkeyProblems"][a.key].as_str() {
+            lines.push(div().text_size(u(fs::XS)).text_color(rgb(pal::ACCENT)).child(format!("! {e}")).into_any_element());
+        }
+        row(a.label, lines)
+    }
+
+    /// Windows の画面キャプチャのキーで、このアプリを開くか（Windows だけ）。
+    fn snip_key_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let k = &self.st["snipKey"];
+        let (can, on, chosen) = (k["can"] == true, k["on"] == true, k["chosen"] == true);
+        if !can {
+            return None;
+        }
+        let knob = switch("setSnipKey", on, true).on_click(cx.listener(move |this, _, _, cx| this.set_snip_key(!on, cx)));
+        let below = match (on, chosen) {
+            (false, _) => hint("いまは Snipping Tool が開きます。入れると PonStamp が開きます（1 回だけ、Windows の設定で選びます）。")
+                .into_any_element(),
+            (true, false) => self.snip_key_todo(cx),
+            (true, true) => line(vec![
+                div().text_size(u(fs::SM)).text_color(rgb(pal::GOOD)).child("✓ PonStamp が開きます").into_any_element(),
+                hint("切ると、Snipping Tool に戻ります。").into_any_element(),
+            ]),
+        };
+        let what = div().text_size(u(fs::SM)).child("でも、範囲・窓を選んで撮る");
+        Some(row(
+            "Windows のキー",
+            vec![line(vec![knob.into_any_element(), keycap("Shift+Windows+S").into_any_element(), what.into_any_element()]), below],
+        ))
+    }
+
+    /// 入れたが、Windows がまだこのアプリを開かないとき: あとすること。
+    fn snip_key_todo(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(u(10.))
+            .px(u(12.))
+            .py(u(8.))
+            .rounded(u(8.))
+            .border_1()
+            .border_color(rgb(pal::FOCUS))
+            .text_size(u(fs::SM))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(u(2.))
+                    .child("あと 1 つ: 一覧の「MS-SCREENCLIP」で PonStamp を選ぶ")
+                    .child(hint("それまでは Snipping Tool が開きます")),
+            )
+            .child(btn_small("btnSnipChoose", "Windows の設定を開く").on_click(cx.listener(|this, _, _, cx| this.set_snip_key(true, cx))))
+            .into_any_element()
+    }
+
+    fn set_snip_key(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.act(
+            cx,
+            move |b| b.set_snip_key(on),
+            move |me, r, cx| {
+                me.st["snipKey"] = r;
+                me.say(
+                    if on {
+                        "Windows の設定を開きました。続きはそちらで"
+                    } else {
+                        "外しました。次に押してどれで開くか尋ねられたら、Snipping Tool を選んでください"
+                    },
+                    false,
+                    cx,
+                );
+            },
+        );
+    }
+
+    /// Windows の設定で選んで戻ってきたら、様子を読み直す。
+    pub(crate) fn recheck_snip_key(&mut self, cx: &mut Context<Self>) {
+        if self.st["snipKey"]["on"] == true {
+            self.act(
+                cx,
+                |b| b.snip_key(),
+                |me, r, cx| {
+                    me.st["snipKey"] = r;
+                    cx.notify();
+                },
+            );
+        }
+    }
+
+    // ---------- 電子印
     fn set_output(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let dpi = self.s.dpi;
-        let pick = btn_small("btnPick", "参照…").on_click(cx.listener(|this, _, _, cx| {
-            this.pick_folder(
-                |me, dir, cx| {
-                    me.in_out.update(cx, |_, _| {});
-                    let patch = Map::from_iter([("outputDir".to_string(), json!(dir))]);
-                    me.act(
-                        cx,
-                        move |b| b.set_settings(patch),
-                        |me, r, cx| {
-                            me.st["outputDir"] = r["outputDir"].clone();
-                            me.say("保存先を変えました", false, cx);
-                        },
-                    );
-                },
-                cx,
-            )
-        }));
-        let open = btn_small("btnOpen", "開く").on_click(cx.listener(|this, _, _, cx| this.act(cx, |b| b.open_folder(), |_, (), _| {})));
         let dpis = div().flex().gap(u(4.)).children(DPIS.iter().map(|(v, note)| {
             let v = *v;
             let on = dpi == v;
@@ -222,9 +405,9 @@ impl MainView {
                 .child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(*note))
         }));
         sec(
-            "保存とコピー",
+            "電子印",
             vec![
-                row("PNG の保存先", vec![line(vec![div().flex_1().min_w(u(240.)).child(Input::new(&self.in_out)).into_any_element(), pick.into_any_element(), open.into_any_element()])]),
+                self.folder_row("保存先", Folder::Stamp, cx),
                 row(
                     "解像度",
                     vec![dpis.into_any_element(), hint("貼り付け先では、どの解像度でも決めた大きさ（mm）で貼られます。高いほど拡大してもきれいで、ファイルは大きくなります。").into_any_element()],
@@ -239,30 +422,18 @@ impl MainView {
         let (on, can) = (a["on"] == true, a["can"] == true);
         let links = self.st["shortcut"]["links"].as_array().map_or(0, Vec::len);
         let installed = self.st["info"]["installed"] == true;
-        let knob = div()
-            .id("setAutostart")
-            .flex()
-            .items_center()
-            .w(u(38.))
-            .h(u(22.))
-            .p(u(2.))
-            .rounded_full()
-            .bg(rgb(if on { pal::ACCENT } else { pal::CHIP_LINE }))
-            .when(on, |d| d.justify_end())
-            .when(!can, |d| d.opacity(0.4))
-            .when(can, |d| {
-                d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                    this.act(
-                        cx,
-                        move |b| b.set_autostart(!on),
-                        move |me, r, cx| {
-                            me.st["autostart"] = r;
-                            me.say(if on { "常駐をやめました" } else { "Windows 起動時に常駐します" }, false, cx);
-                        },
-                    )
-                }))
-            })
-            .child(div().size(u(18.)).rounded_full().bg(rgb(0xffffff)));
+        let knob = switch("setAutostart", on, can).when(can, |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                this.act(
+                    cx,
+                    move |b| b.set_autostart(!on),
+                    move |me, r, cx| {
+                        me.st["autostart"] = r;
+                        me.say(if on { "常駐をやめました" } else { "Windows 起動時に常駐します" }, false, cx);
+                    },
+                )
+            }))
+        });
         sec(
             "起動",
             vec![
@@ -286,7 +457,7 @@ impl MainView {
                     vec![line(vec![
                         div()
                             .text_size(u(fs::SM))
-                            .text_color(rgb(if links > 0 { 0x1a7f4b } else { pal::MUTED }))
+                            .text_color(rgb(if links > 0 { pal::GOOD } else { pal::MUTED }))
                             .child(if links > 0 {
                                 format!("✓ {links} か所にあります")
                             } else {
@@ -358,7 +529,7 @@ impl MainView {
                         div()
                             .text_size(u(fs::XS))
                             .text_color(rgb(match &probe {
-                                Some((true, _)) => 0x1a7f4b,
+                                Some((true, _)) => pal::GOOD,
                                 Some((false, _)) => pal::ACCENT,
                                 None => pal::MUTED,
                             }))
@@ -390,15 +561,7 @@ impl MainView {
 
     fn save_source(&mut self, cx: &mut Context<Self>) {
         let v = self.in_source.read(cx).value().to_string();
-        let patch = Map::from_iter([("updateSource".to_string(), json!(v))]);
-        self.act(
-            cx,
-            move |b| b.set_settings(patch),
-            |me, r, cx| {
-                me.st["updateSource"] = r["updateSource"].clone();
-                me.say("更新の置き場を変えました。いま確かめています", false, cx);
-            },
-        );
+        self.put_settings([("updateSource", v)], "更新の置き場を変えました。いま確かめています", |_, _| {}, cx);
     }
 
     // ---------- 配布（配る人向け）
@@ -454,6 +617,7 @@ impl MainView {
                 .child(hint("先に「更新」の「更新の置き場」を決めてください。"))
                 .into_any_element();
         }
+        let problems = strings(&r["problems"]);
         let dist = r["distributed"]["version"].as_str().unwrap_or("").to_string();
         let busy = self.release_busy;
         let versions_name = r["names"]["versions"].as_str().unwrap_or("versions").to_string();
@@ -503,25 +667,19 @@ impl MainView {
                         .child(hint("このアドレスを渡し、ダブルクリックしてもらうだけで、その PC に入ります。")),
                 )
             })
-            .when(r["problems"].as_array().is_some_and(|a| !a.is_empty()), |d| {
-                let list: Vec<String> = r["problems"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-                d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::ACCENT)).child(format!("読めない物: {}", list.join("・"))))
+            .when(!problems.is_empty(), |d| {
+                d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::ACCENT)).child(format!("読めない物: {}", problems.join("・"))))
             })
             .into_any_element()
     }
 
     fn save_names(&mut self, cx: &mut Context<Self>) {
         let (a, v) = (self.in_relf.read(cx).value().to_string(), self.in_verf.read(cx).value().to_string());
-        let patch = Map::from_iter([("releaseFolder".to_string(), json!(a)), ("versionsFolder".to_string(), json!(v))]);
-        self.act(
+        self.put_settings(
+            [("releaseFolder", a), ("versionsFolder", v)],
+            "フォルダの名前を変えました。次に置く・配るときから、この名前で作ります",
+            Self::load_release,
             cx,
-            move |b| b.set_settings(patch),
-            |me, r, cx| {
-                me.st["releaseFolder"] = r["releaseFolder"].clone();
-                me.st["versionsFolder"] = r["versionsFolder"].clone();
-                me.say("フォルダの名前を変えました。次に置く・配るときから、この名前で作ります", false, cx);
-                me.load_release(cx);
-            },
         );
     }
 
@@ -529,32 +687,25 @@ impl MainView {
         if self.release_busy {
             return;
         }
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("版の ZIP を選ぶ".into()),
-        });
+        let rx = cx.prompt_for_paths(pick_one(false, "版の ZIP を選ぶ"));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            this.update(cx, |me, cx| {
-                me.release_busy = true;
-                cx.notify();
-            })
-            .ok();
-            let t = this.update(cx, |_, cx| {
-                run(cx, move |b| {
-                    let zip = std::fs::read(&path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
-                    b.release_place(&name, zip)
-                })
-            });
-            let r = match t {
-                Ok(t) => t.await,
-                Err(_) => return,
-            };
-            this.update(cx, |me, cx| {
+            let Some(path) = first_path(rx.await) else { return };
+            this.update(cx, |me, cx| me.place_file(path, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn place_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.release_busy = true;
+        cx.notify();
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.ask(
+            cx,
+            move |b| {
+                let zip = std::fs::read(&path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+                b.release_place(&name, zip)
+            },
+            |me, r, cx| {
                 me.release_busy = false;
                 match r {
                     Ok(x) => {
@@ -563,11 +714,8 @@ impl MainView {
                     }
                     Err(e) => me.say(e, true, cx),
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// 置き場のフォルダの形を、いまのアドレスと名前で図にする（どこに何が作られ、版がどう並ぶか）。
@@ -586,7 +734,13 @@ impl MainView {
                 .child(div().font_family(mono_font()).child(name))
                 .when(on, |d| {
                     d.child(
-                        div().px(u(6.)).rounded_full().bg(rgb(pal::ACCENT)).text_color(rgb(0xffffff)).text_size(u(fs::XS)).child("配布中"),
+                        div()
+                            .px(u(6.))
+                            .rounded_full()
+                            .bg(rgb(pal::ACCENT))
+                            .text_color(rgb(pal::ON_FILL))
+                            .text_size(u(fs::XS))
+                            .child("配布中"),
                     )
                 })
                 .child(div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(what))
@@ -665,7 +819,7 @@ impl MainView {
             let acts = if is_dist {
                 None
             } else {
-                let back = !dist.is_empty() && compare_versions(&ver, dist) < 0;
+                let back = !dist.is_empty() && newer(dist, &ver);
                 let (v1, v2) = (ver.clone(), ver.clone());
                 let armed = me.armed_remove.as_deref() == Some(ver.as_str());
                 Some(
@@ -681,12 +835,7 @@ impl MainView {
                                         cx,
                                         move |b| b.release_distribute(&v),
                                         |me, x, cx| {
-                                            let notes: Vec<String> = x["notes"]
-                                                .as_array()
-                                                .into_iter()
-                                                .flatten()
-                                                .filter_map(|n| n.as_str().map(str::to_string))
-                                                .collect();
+                                            let notes = strings(&x["notes"]);
                                             me.say(
                                                 if notes.is_empty() {
                                                     format!("版 {} を配りました", x["version"].as_str().unwrap_or(""))
@@ -701,41 +850,39 @@ impl MainView {
                                     );
                                 })),
                         )
-                        .child(
-                            btn_small(format!("rm-{ver}"), if armed { "もう一度押すと消す" } else { "消す" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.armed_remove.as_deref() != Some(v2.as_str()) {
-                                        this.armed_remove = Some(v2.clone());
-                                        let who = v2.clone();
-                                        cx.spawn(async move |this, cx| {
-                                            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
-                                            this.update(cx, |me, cx| {
-                                                if me.armed_remove.as_deref() == Some(who.as_str()) {
-                                                    me.armed_remove = None;
-                                                    cx.notify();
-                                                }
-                                            })
-                                            .ok();
+                        .child(btn_small(format!("rm-{ver}"), if armed { "もう一度押すと消す" } else { "消す" }).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.armed_remove.as_deref() != Some(v2.as_str()) {
+                                    this.armed_remove = Some(v2.clone());
+                                    let who = v2.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+                                        this.update(cx, |me, cx| {
+                                            if me.armed_remove.as_deref() == Some(who.as_str()) {
+                                                me.armed_remove = None;
+                                                cx.notify();
+                                            }
                                         })
-                                        .detach();
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.armed_remove = None;
-                                    let v = v2.clone();
-                                    this.act(
-                                        cx,
-                                        move |b| b.release_remove(&v),
-                                        |me, x, cx| {
-                                            me.say(format!("版 {} を消しました", x["version"].as_str().unwrap_or("")), false, cx);
-                                            me.load_release(cx);
-                                        },
-                                    );
-                                }))
-                                .into_any_element(),
-                        ),
+                                        .ok();
+                                    })
+                                    .detach();
+                                    cx.notify();
+                                    return;
+                                }
+                                this.armed_remove = None;
+                                let v = v2.clone();
+                                this.act(
+                                    cx,
+                                    move |b| b.release_remove(&v),
+                                    |me, x, cx| {
+                                        me.say(format!("版 {} を消しました", x["version"].as_str().unwrap_or("")), false, cx);
+                                        me.load_release(cx);
+                                    },
+                                );
+                            },
+                        )))
+                        .into_any_element(),
                 )
-                .map(|d| d.into_any_element())
             };
             item(depth, format!("{ver}{sep}"), what.join("・"), false, is_dist, acts)
         };

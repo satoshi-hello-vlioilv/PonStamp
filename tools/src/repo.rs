@@ -11,7 +11,7 @@ pub fn root() -> PathBuf {
 }
 
 /// 文字のファイルの中身（改行を LF にそろえる）と、元が CRLF だったか。
-/// Windows では Git が改行を CRLF にして取り出すので、行を探す処理は LF にそろえてから行う（前の Python は読むときに自動でそろえていた）。
+/// Windows では Git が改行を CRLF にして取り出すので、行を探す処理は LF にそろえてから行う。
 pub fn read_text(path: &Path) -> Result<(String, bool), String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
     let crlf = raw.contains("\r\n");

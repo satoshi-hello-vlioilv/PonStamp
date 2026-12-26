@@ -44,6 +44,11 @@ pub fn acquire(root: &Path) -> Result<Option<Instance>, String> {
     }
 }
 
+/// ほかの窓がもう握っているか（頼めば届くか）。
+pub fn busy(root: &Path) -> bool {
+    matches!(acquire(root), Ok(None))
+}
+
 /// 握る。ほかの窓が握っていれば、`patience` の間は待って取り直す（前の窓から渡されて開いたとき。前の窓が終わりきる前でも取りこぼさない）。
 pub fn acquire_within(root: &Path, patience: Duration) -> Result<Option<Instance>, String> {
     let end = Instant::now() + patience;

@@ -2,12 +2,12 @@
 //!
 //! 置き場・保存先に触る重い物（共有・BOX は遅い）は、画面が裏の糸から呼ぶ。失敗は利用者に見せる日本語の文で返す。
 
-use crate::{autostart, clip, lnk, send, Cmd, Ctx};
+use crate::{autostart, clip, lnk, send, snap, snipkey, Cmd, Ctx};
 use ps_core::brand::brand;
+use ps_core::hotkey::ACTIONS;
 use ps_core::{files, install, pngx};
-use ps_ui::api::{Backend, Res};
+use ps_ui::api::{Backend, Folder, Res, Take};
 use serde_json::{json, Map, Value};
-use std::path::Path;
 use std::sync::Arc;
 
 pub struct Real {
@@ -20,25 +20,12 @@ impl Real {
     }
 }
 
-/// フォルダ・ファイルを OS の既定で開く（フォルダは開き、ファイルは置き場を選んで見せる）。
-fn open_path(p: &Path, select: bool) -> Result<(), String> {
-    #[cfg(windows)]
-    let mut c = {
-        let mut c = std::process::Command::new("explorer");
-        if select {
-            c.arg(format!("/select,{}", p.display()));
-        } else {
-            c.arg(p);
-        }
-        c
-    };
-    #[cfg(not(windows))]
-    let mut c = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(if select { p.parent().unwrap_or(p) } else { p });
-        c
-    };
-    c.spawn().map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", p.display()))
+/// 保存先のフォルダを OS の既定で開く（無ければ作る）。画面のボタンと通知領域のメニューが使う。
+pub fn open_folder(ctx: &Ctx, which: Folder) -> Result<(), String> {
+    let dir = ctx.folder(which);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("保存先のフォルダを作れません（{}）: {e}", dir.display()))?;
+    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(&dir).spawn().map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", dir.display()))
 }
 
 impl Backend for Real {
@@ -47,6 +34,7 @@ impl Backend for Real {
         let mut st = ctx.store.load();
         let b = brand();
         st["autostart"] = ctx.autostart_status();
+        st["snipKey"] = snipkey::status(&b.name);
         st["info"] = json!({
             "shell": "gpui", "name": b.name, "version": ctx.version, "installed": ctx.installed, "exe": ctx.me, "root": ctx.paths.root,
             "commit": env!("PONSTAMP_BUILD_COMMIT"), "dev": ctx.dev,
@@ -58,6 +46,7 @@ impl Backend for Real {
         };
         st["update"] = ctx.updater.status();
         st["updateSourceUsed"] = json!(ctx.update_source());
+        st["hotkeyProblems"] = ctx.hotkey_problems.lock().unwrap().clone();
         st["notes"] = json!(ctx.notes.lock().unwrap().clone());
         st
     }
@@ -74,16 +63,21 @@ impl Backend for Real {
     }
 
     fn set_settings(&self, patch: Map<String, Value>) -> Res<Value> {
-        let st = self.ctx.store.set_settings(&patch)?;
+        let mut st = self.ctx.store.set_settings(&patch)?;
+        if ACTIONS.iter().any(|a| patch.contains_key(a.key)) {
+            self.ctx.apply_hotkeys(false);
+            send(Cmd::Refresh); // 通知領域のメニューのキーの字も直す
+        }
+        st["hotkeyProblems"] = self.ctx.hotkey_problems.lock().unwrap().clone();
         if patch.contains_key("updateSource") {
             self.ctx.updater.wake();
         }
         Ok(st)
     }
 
-    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32) -> Res<String> {
+    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32, to: Folder) -> Res<String> {
         let png = pngx::with_dpi(&png, dpi)?;
-        files::save(&self.ctx.output_dir(), name, &png).map(|p| p.display().to_string())
+        files::save(&self.ctx.folder(to), name, &png).map(|p| p.display().to_string())
     }
 
     fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<bool> {
@@ -95,19 +89,36 @@ impl Backend for Real {
         clip::put(&png, &dib)
     }
 
-    fn open_folder(&self) -> Res<()> {
-        let dir = self.ctx.output_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("保存先のフォルダを作れません（{}）: {e}", dir.display()))?;
-        open_path(&dir, false)
+    fn open_folder(&self, which: Folder) -> Res<()> {
+        open_folder(&self.ctx, which)
     }
 
-    /// 保存したファイルのフォルダを開き、そのファイルを選んだ状態にする。
-    fn reveal(&self, path: &str) -> Res<()> {
-        let p = Path::new(path);
-        if path.is_empty() || !p.exists() {
-            return Err("そのファイルが見つかりません（移したか消したかもしれません）".into());
+    fn capture(&self, take: Take, delay: u64) -> Res<()> {
+        snap::begin(take, delay, true);
+        Ok(())
+    }
+
+    fn pause_hotkeys(&self, pause: bool) -> Res<()> {
+        self.ctx.apply_hotkeys(pause);
+        Ok(())
+    }
+
+    fn snip_key(&self) -> Res<Value> {
+        Ok(snipkey::status(&brand().name))
+    }
+
+    fn set_snip_key(&self, on: bool) -> Res<Value> {
+        let app = &brand().name;
+        if on {
+            if !self.ctx.installed && !self.ctx.dev {
+                return Err("この PC へ写したアプリで開いたときに設定できます（配られた exe から一度開いてください）".into());
+            }
+            snipkey::add(&self.ctx.snip_entry())?;
+            snipkey::choose(app)?;
+        } else {
+            snipkey::remove(app)?;
         }
-        open_path(p, true)
+        Ok(snipkey::status(app))
     }
 
     fn set_autostart(&self, on: bool) -> Res<Value> {
@@ -118,10 +129,6 @@ impl Backend for Real {
         autostart::set(&brand().name, on, &ctx.entry_exe())?;
         send(Cmd::Refresh);
         Ok(ctx.autostart_status())
-    }
-
-    fn update_status(&self) -> Value {
-        self.ctx.updater.status()
     }
 
     fn update_check(&self) -> Res<()> {
@@ -147,7 +154,7 @@ impl Backend for Real {
         install::make(&self.ctx.paths, &lnk::places(), &lnk::OsLinks, &self.ctx.names())
     }
 
-    fn shortcut_decline(&self) -> Res<Value> {
+    fn shortcut_decline(&self) -> Res<()> {
         install::decline(&self.ctx.paths)
     }
 
@@ -173,13 +180,5 @@ impl Backend for Real {
 
     fn notify(&self, text: &str) {
         send(Cmd::Toast(text.to_string()));
-    }
-
-    fn hide(&self) {
-        send(Cmd::Hide);
-    }
-
-    fn quit(&self) {
-        send(Cmd::Quit);
     }
 }

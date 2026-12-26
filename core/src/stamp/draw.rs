@@ -1,4 +1,4 @@
-//! 印影を描く（版 1.5 までの app/js/stamp.js の描き方を、同じ数式のまま Rust に移した物）。
+//! 印影を描く。
 //!
 //! 画面のプレビューも、書き出す PNG も、この 1 つの道を通る（同じ物は同じ描き方）。
 //! 描く単位は 1000（印の一辺）。原点は印の中心。枠と字は別の層に描き（かすれは枠と字で効き方が違う）、最後に重ねる。
@@ -54,7 +54,7 @@ pub struct Note {
     pub boxed: [f32; 4],
 }
 
-/// 1 つの層（枠か字）を描く道具。canvas の `ctx` と同じ考えで、いまの変換を持って道筋を塗る。
+/// 1 つの層（枠か字）を描く道具。いまの変換を持って道筋を塗る。
 struct Layer<'a> {
     pm: Pixmap,
     base: Transform,
@@ -120,11 +120,36 @@ impl Layer<'_> {
         }
     }
 
-    fn fill_stroke(&mut self, path: &Path, at: Transform, sw: f32) {
-        self.pm.fill_path(path, &self.paint, FillRule::Winding, at, None);
-        if sw > 0.0 {
-            let stroke = Stroke { width: sw, line_join: LineJoin::Round, line_cap: LineCap::Butt, ..Stroke::default() };
-            self.pm.stroke_path(path, &self.paint, &stroke, at, None);
+    /// 字の太さ（画の外へ足す線の幅）。
+    fn text_stroke(&self) -> f32 {
+        self.s.bold as f32 * FS / 100.0
+    }
+
+    /// 基準字「国」の幅と高さ（線の幅を含む）。
+    fn ref_size(&self) -> Option<(f32, f32)> {
+        let (r, sw) = (self.chain.ink_of(&REF.to_string())?, self.text_stroke());
+        Some((r.width() + sw, r.height() + sw))
+    }
+
+    /// 字の墨の中心を箱（中心 cx・cy・幅 w・高さ h）の中心に合わせ、伸び縮み (sx, sy) で描く。
+    fn put_text(&mut self, text: &str, (sx, sy): (f32, f32), (cx, cy, w, h): (f32, f32, f32, f32)) {
+        self.note(text, (sx, sy), (cx, cy, w, h));
+        let (Some(m), Some(path)) = (self.chain.ink_of(text), self.chain.path_of(text)) else { return };
+        let (x, y) = ((m.left - m.right) / 2.0, (m.ascent - m.descent) / 2.0);
+        let at = self.base.pre_translate(cx, cy).pre_scale(sx, sy).pre_translate(x, y);
+        self.pm.fill_path(&path, &self.paint, FillRule::Winding, at, None);
+        let width = self.text_stroke();
+        if width > 0.0 {
+            let stroke = Stroke { width, line_join: LineJoin::Round, line_cap: LineCap::Butt, ..Stroke::default() };
+            self.pm.stroke_path(&path, &self.paint, &stroke, at, None);
+        }
+    }
+
+    /// 枠の線を引く（枠を描かない層では引かない。角は尖らせる）。
+    fn frame(&mut self, path: Option<Path>, width: f32) {
+        if let Some(p) = path.filter(|_| self.parts.frame) {
+            let stroke = Stroke { width, line_join: LineJoin::Miter, ..Stroke::default() };
+            self.pm.stroke_path(&p, &self.paint, &stroke, self.base, None);
         }
     }
 
@@ -134,9 +159,7 @@ impl Layer<'_> {
             return;
         }
         let (cx, cy, w, h) = self.fit_text(cx, cy, w, h);
-        let sw = self.s.bold as f32 * FS / 100.0;
-        let Some(r) = self.chain.ink_of(&REF.to_string()) else { return };
-        let (rw, rh) = (r.width() + sw, r.height() + sw);
+        let Some((rw, rh)) = self.ref_size() else { return };
         let (mut sx, mut sy) = (w / rw, h / rh);
         if sy > sx * MAX_DISTORT {
             sy = sx * MAX_DISTORT;
@@ -144,12 +167,7 @@ impl Layer<'_> {
         if sx > sy * MAX_DISTORT {
             sx = sy * MAX_DISTORT;
         }
-        self.note(&ch.to_string(), (sx, sy), (cx, cy, w, h));
-        let Some(m) = self.chain.ink_of(&ch.to_string()) else { return };
-        let Some(path) = self.chain.path_of(&ch.to_string()) else { return };
-        let (x, y) = ((m.left - m.right) / 2.0, (m.ascent - m.descent) / 2.0);
-        let at = self.base.pre_translate(cx, cy).pre_scale(sx, sy).pre_translate(x, y);
-        self.fill_stroke(&path, at, sw);
+        self.put_text(&ch.to_string(), (sx, sy), (cx, cy, w, h));
     }
 
     /// 横書き 1 行を箱に合わせて描く。字の高さは基準字「国」で決める（平たい「一」などを縦に引き伸ばさない）。
@@ -159,21 +177,14 @@ impl Layer<'_> {
             return;
         }
         let (cx, cy, w, h) = self.fit_text(cx, cy, w, h);
-        let sw = self.s.bold as f32 * FS / 100.0;
-        let Some(m) = self.chain.ink_of(text) else { return };
-        let Some(r) = self.chain.ink_of(&REF.to_string()) else { return };
-        let gw = m.width() + sw;
-        let rh = r.height() + sw;
+        let (Some(m), Some((_, rh))) = (self.chain.ink_of(text), self.ref_size()) else { return };
+        let gw = m.width() + self.text_stroke();
         let mut sy = h / rh;
         let sx = (w / gw).min(sy);
         if sy > sx * MAX_DISTORT {
             sy = sx * MAX_DISTORT;
         }
-        self.note(text, (sx, sy), (cx, cy, w, h));
-        let Some(path) = self.chain.path_of(text) else { return };
-        let (x, y) = ((m.left - m.right) / 2.0, (m.ascent - m.descent) / 2.0);
-        let at = self.base.pre_translate(cx, cy).pre_scale(sx, sy).pre_translate(x, y);
-        self.fill_stroke(&path, at, sw);
+        self.put_text(text, (sx, sy), (cx, cy, w, h));
     }
 
     /// 字を W×H の箱へ、右の列から上→下に並べる。短い列も列の高さいっぱいに割り付ける（下に空きのますを作らない）。
@@ -189,19 +200,9 @@ impl Layer<'_> {
         }
     }
 
-    fn circle(&mut self, r: f32, lw: f32) {
-        if !self.parts.frame {
-            return;
-        }
-        if let Some(p) = PathBuilder::from_circle(0.0, 0.0, r) {
-            let stroke = Stroke { width: lw, ..Stroke::default() };
-            self.pm.stroke_path(&p, &self.paint, &stroke, self.base, None);
-        }
-    }
-
     fn draw_mitome(&mut self, lw: f32) {
         let r = 500.0 - lw / 2.0 - 6.0;
-        self.circle(r, lw);
+        self.frame(PathBuilder::from_circle(0.0, 0.0, r), lw);
         let ri = r - lw / 2.0 - r * 0.07;
         let cs = chars_of(&self.s.name);
         let n = cs.len();
@@ -239,22 +240,17 @@ impl Layer<'_> {
 
     fn draw_date(&mut self, lw: f32) {
         let r = 500.0 - lw / 2.0 - 6.0;
-        self.circle(r, lw);
+        self.frame(PathBuilder::from_circle(0.0, 0.0, r), lw);
         let ri = r - lw / 2.0;
         let yl = r * 0.3;
         let tl = lw * 0.75;
         let hl = (r * r - yl * yl).sqrt();
-        if self.parts.frame {
-            let mut pb = PathBuilder::new();
-            pb.move_to(-hl, -yl);
-            pb.line_to(hl, -yl);
-            pb.move_to(-hl, yl);
-            pb.line_to(hl, yl);
-            if let Some(p) = pb.finish() {
-                let stroke = Stroke { width: tl, ..Stroke::default() };
-                self.pm.stroke_path(&p, &self.paint, &stroke, self.base, None);
-            }
+        let mut pb = PathBuilder::new();
+        for y in [-yl, yl] {
+            pb.move_to(-hl, y);
+            pb.line_to(hl, y);
         }
+        self.frame(pb.finish(), tl);
         // 中段：日付
         let mid_h = (yl * 2.0 - tl) * 0.58;
         let mid_w = 2.0 * (ri * ri - yl * yl).sqrt() * 0.86;
@@ -273,12 +269,7 @@ impl Layer<'_> {
 
     fn draw_square(&mut self, lw: f32) {
         let half = 500.0 - lw / 2.0 - 6.0;
-        if self.parts.frame {
-            if let Some(rect) = Rect::from_xywh(-half, -half, half * 2.0, half * 2.0) {
-                let stroke = Stroke { width: lw, line_join: LineJoin::Miter, ..Stroke::default() };
-                self.pm.stroke_path(&PathBuilder::from_rect(rect), &self.paint, &stroke, self.base, None);
-            }
-        }
+        self.frame(Rect::from_xywh(-half, -half, half * 2.0, half * 2.0).map(PathBuilder::from_rect), lw);
         let inner = half - lw / 2.0 - 35.0;
         let cs = chars_of(&self.s.square);
         let n = cs.len();

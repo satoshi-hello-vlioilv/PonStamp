@@ -34,6 +34,7 @@ pub fn wait_gone(pid: u32, wait: Duration) -> bool {
 
 #[cfg(windows)]
 mod imp {
+    use crate::winctl::from_wide;
     use std::path::PathBuf;
     use windows::core::PWSTR;
     use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
@@ -73,8 +74,7 @@ mod imp {
             let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
             let mut more = Process32FirstW(snap, &mut e).is_ok();
             while more {
-                let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-                if String::from_utf16_lossy(&e.szExeFile[..end]).eq_ignore_ascii_case(exe_name) {
+                if from_wide(&e.szExeFile).eq_ignore_ascii_case(exe_name) {
                     if let Some(p) = image(e.th32ProcessID) {
                         out.push((e.th32ProcessID, p));
                     }
@@ -127,13 +127,18 @@ mod imp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_running_process_is_seen_and_a_finished_one_is_not() {
-        let mut c = if cfg!(windows) {
+    /// 30 秒だけ動く子のプロセス。
+    fn sleeper() -> std::process::Child {
+        if cfg!(windows) {
             std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap()
         } else {
             std::process::Command::new("sleep").arg("30").spawn().unwrap()
-        };
+        }
+    }
+
+    #[test]
+    fn a_running_process_is_seen_and_a_finished_one_is_not() {
+        let mut c = sleeper();
         let pid = c.id();
         assert!(alive(pid));
         assert!(!wait_gone(pid, Duration::from_millis(100)), "終わっていない物を終わったと言わない");
@@ -149,11 +154,7 @@ mod tests {
         let name = me.file_name().unwrap().to_str().unwrap().to_uppercase();
         assert!(running(&name).iter().any(|(pid, p)| *pid == std::process::id() && *p == me), "自分を名前（大文字でも）で見つける");
         assert!(running("no-such-exe-ponstamp.exe").is_empty());
-        let mut c = if cfg!(windows) {
-            std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap()
-        } else {
-            std::process::Command::new("sleep").arg("30").spawn().unwrap()
-        };
+        let mut c = sleeper();
         assert!(terminate(c.id()));
         let _ = c.wait();
         assert!(wait_gone(c.id(), Duration::from_secs(5)), "終わらせた物は終わる");

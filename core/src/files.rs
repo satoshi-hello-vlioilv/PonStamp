@@ -32,7 +32,7 @@ pub fn safe_name(name: &str) -> String {
 }
 
 /// folder の中の使っていない名前（base.png・base_2.png・…）。
-pub fn unique_path(folder: &Path, base: &str, ext: &str) -> PathBuf {
+fn unique_path(folder: &Path, base: &str, ext: &str) -> PathBuf {
     let first = folder.join(format!("{base}.{ext}"));
     if !first.exists() {
         return first;

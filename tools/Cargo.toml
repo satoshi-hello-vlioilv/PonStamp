@@ -3,7 +3,7 @@ name = "ps-tools"
 version = "0.0.0"
 description = "PonStamp の開発の道具（配る ZIP・版の記録・更新の通し・採点・Windows 向けの確かめ・自己診断の結果）。`cargo tools <命令>`"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.100"
 publish = false
 
 [[bin]]
@@ -15,6 +15,8 @@ ps_core = { package = "ps-core", path = "../core" }
 serde_json = "1"
 serde = "1"
 sha2 = "0.10"
+# アイコン（app/stamp.ico）を描く（core と同じ版・同じ設定）
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
 
 [dev-dependencies]
 zip = { version = "9", default-features = false, features = ["deflate"] }

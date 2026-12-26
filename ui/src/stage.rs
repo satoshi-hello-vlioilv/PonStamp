@@ -1,28 +1,17 @@
 //! 印とコピー（印・寸法・地・コピーの行は 1 本の縦の並び）と、その右の「大きさと風合い」の札（スライダーはここだけ）。
-//! 版 1.5 で決めた置き方（改良案 B2）そのまま。
 
-use crate::shell::{Dialog, MainView, Metrics};
-use crate::theme::{fs, pal, u};
+use crate::api::Folder;
+use crate::shell::{Dialog, MainView, Metrics, SL_BOLD, SL_BORDER, SL_KASURE, SL_SIZE, SL_TEXT, SL_TILT};
+use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn, btn_primary, btn_small, hint, tip};
 use gpui::prelude::*;
-use gpui::{div, img, px, relative, rgb, AnyElement, Context, FontWeight, IntoElement, ObjectFit, Window};
+use gpui::{div, img, px, relative, rgb, AnyElement, Context, FontWeight, IntoElement, ObjectFit};
 use gpui_component::input::Input;
 use gpui_component::slider::Slider;
+use ps_core::stamp::settings::KASURE_DEFAULT;
 
 impl MainView {
-    pub(crate) fn stage_area(&mut self, m: &Metrics, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = window;
-        let box_w = m.w - m.rail - m.panel - 40.0;
-        let side = if box_w < 400.0 {
-            172.0
-        } else if box_w < 600.0 {
-            186.0
-        } else if box_w >= 900.0 {
-            264.0
-        } else {
-            224.0
-        };
-        let tune_w = side - 24.0;
+    pub(crate) fn stage_area(&mut self, m: &Metrics, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_1()
@@ -32,12 +21,12 @@ impl MainView {
             .justify_center()
             .gap(u(24.))
             .p(u(20.))
-            .child(self.pstack(m, box_w, cx))
-            .child(self.tune(tune_w, box_w < 600.0, cx))
+            .child(self.pstack(m, cx))
+            .child(self.tune(m.side - 24.0, m.box_w < 600.0, cx))
     }
 
-    fn pstack(&mut self, m: &Metrics, box_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = box_w >= 760.0;
+    fn pstack(&mut self, m: &Metrics, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = m.box_w >= 760.0;
         // 幅が狭いときは小さいボタンにして、1 段に 2 つ並べる
         let narrow = m.stage < 330.0;
         let small = |d: gpui::Stateful<gpui::Div>| d.px(u(8.)).py(u(5.)).gap(u(2.)).text_size(u(fs::SM));
@@ -71,7 +60,7 @@ impl MainView {
                 }))
                 .child(text)
         };
-        let kbd = |t: &'static str| div().ml(u(6.)).font_family(crate::theme::mono_font()).text_size(u(fs::SM)).opacity(0.85).child(t);
+        let kbd = |t: &'static str| div().ml(u(6.)).font_family(mono_font()).text_size(u(fs::SM)).opacity(0.85).child(t);
         div()
             .flex()
             .flex_col()
@@ -130,7 +119,7 @@ impl MainView {
                     .child(
                         btn("btnFolder", if narrow { "フォルダ" } else { "保存フォルダ" })
                             .when(narrow, small)
-                            .on_click(cx.listener(|this, _, _, cx| this.act(cx, |b| b.open_folder(), |_, (), _| {}))),
+                            .on_click(cx.listener(|this, _, _, cx| this.open_folder(Folder::Stamp, cx))),
                     ),
             )
             .child(div().w_full().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).text_center().child(if wide {
@@ -176,7 +165,8 @@ impl MainView {
         let slider = |i: usize| -> AnyElement {
             div().w_full().child(Slider::new(&self.sl[i]).horizontal().bg(rgb(pal::ACCENT)).text_color(rgb(pal::PANEL))).into_any_element()
         };
-        let (lo, hi) = (self.sl[0].read(cx).min_value(), self.sl[0].read(cx).max_value());
+        let range = self.sl[SL_SIZE].read(cx);
+        let (lo, hi) = (range.min_value(), range.max_value());
         let size_row = div()
             .flex()
             .flex_col()
@@ -197,7 +187,7 @@ impl MainView {
                             .when(!narrow, |d| d.child(div().font_weight(FontWeight::BOLD).child("mm"))),
                     ),
             )
-            .child(slider(0))
+            .child(slider(SL_SIZE))
             .when(!narrow, |d| {
                 d.child(div().relative().h(u(24.)).mx(u(9.)).children(s.kind.sizes().iter().map(|mm| {
                     let mm = *mm;
@@ -243,15 +233,15 @@ impl MainView {
             .child(div().text_size(u(fs::SM)).font_weight(FontWeight::BOLD).child("大きさと風合い"))
             .child(size_row)
             .child(row("字の大きさ", format!("{}%", s.text_size.min(s.kind.text_max()))))
-            .child(slider(1))
+            .child(slider(SL_TEXT))
             .child(row("枠の太さ", format!("{}", s.border)))
-            .child(slider(2))
+            .child(slider(SL_BORDER))
             .child(row("字の太さ", format!("{}", s.bold)))
-            .child(slider(3))
+            .child(slider(SL_BOLD))
             .child(row("かすれ", format!("{}", s.kasure)))
-            .child(slider(4))
+            .child(slider(SL_KASURE))
             .child(row("傾き", format!("{}°", s.tilt)))
-            .child(slider(5))
+            .child(slider(SL_TILT))
             .child(
                 div()
                     .flex()
@@ -261,7 +251,7 @@ impl MainView {
                         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(1);
                         this.s.seed = 1 + n % 100_000;
                         if this.s.kasure == 0.0 {
-                            this.s.kasure = MainView::kasure_default();
+                            this.s.kasure = KASURE_DEFAULT;
                         }
                         this.changed(window, cx);
                     })))

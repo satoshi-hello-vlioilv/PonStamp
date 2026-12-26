@@ -8,7 +8,7 @@
 //! - アイコンは exe の中の絵ではなく、作業場所の `icon\<絵の指紋>.ico` を指す。Windows はショートカットの絵を「指す場所」で覚えるので、
 //!   絵が変われば場所も変わるようにして、古い絵を出し続けないようにする。タスクバーにピン留めした物も直す（作りはしない）
 
-use crate::paths::{read_json, write_json, Paths};
+use crate::paths::{read_json, same_place, write_atomic, write_json, Paths};
 use crate::update::MANIFEST;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -42,16 +42,11 @@ pub struct Names<'a> {
 
 /// アイコンの絵を作業場所の `icon\<指紋>.ico` へ書き出す（同じ絵ならそのまま）。ほかの指紋の古い絵は消す → 場所。
 pub fn icon_file(p: &Paths, ico: &[u8]) -> Result<PathBuf, String> {
-    let dir = p.root.join("icon");
+    let dir = p.icons();
     let sum = format!("{:x}", Sha256::digest(ico));
     let path = dir.join(format!("{}.ico", &sum[..12]));
     if std::fs::read(&path).ok().as_deref() != Some(ico) {
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{} を作れません: {e}", dir.display()))?;
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        std::fs::write(&tmp, ico).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("{} を書けません: {e}", path.display())
-        })?;
+        write_atomic(&path, ico)?;
     }
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let old = e.path();
@@ -67,26 +62,12 @@ fn want(p: &Paths, n: &Names) -> Link {
     Link { target: p.app().join(n.exe), workdir: p.app(), icon: n.icon.clone() }
 }
 
-fn record_path(p: &Paths) -> PathBuf {
-    p.root.join("install.json")
-}
-
 fn record(p: &Paths) -> Value {
-    read_json(&record_path(p)).filter(Value::is_object).unwrap_or_else(|| json!({}))
+    read_json(&p.install_record()).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 fn save(p: &Paths, v: &Value) -> Result<(), String> {
-    write_json(&record_path(p), v)
-}
-
-fn same(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let (x, y) = (norm(a), norm(b));
-    if cfg!(windows) {
-        x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase()
-    } else {
-        x == y
-    }
+    write_json(&p.install_record(), v)
 }
 
 fn link_name(name: &str) -> String {
@@ -95,7 +76,7 @@ fn link_name(name: &str) -> String {
 
 /// 指す先と作業フォルダが正しいか（アイコンは問わない。違えば起動のたびに直す）。
 fn opens_app(l: &Link, w: &Link) -> bool {
-    same(&l.target, &w.target) && same(&l.workdir, &w.workdir)
+    same_place(&l.target, &w.target) && same_place(&l.workdir, &w.workdir)
 }
 
 /// 置き場にある正しいショートカット（app の exe を指し、作業フォルダも app）。
@@ -104,7 +85,7 @@ pub fn good_links(p: &Paths, places: &[PathBuf], io: &dyn LinkIo, n: &Names) -> 
     places.iter().map(|d| d.join(link_name(n.name))).filter(|l| io.read(l).is_some_and(|x| opens_app(&x, &w))).collect()
 }
 
-/// 画面への答え（GET /__desktop/install）。
+/// 画面への答え（ショートカットの様子と、尋ねるか）。
 pub fn status(p: &Paths, places: &[PathBuf], io: &dyn LinkIo, n: &Names, running_from_app: bool) -> Value {
     let installed = p.app().join(n.exe).is_file() && p.app().join(MANIFEST).is_file();
     let links = good_links(p, places, io, n);
@@ -116,7 +97,7 @@ pub fn status(p: &Paths, places: &[PathBuf], io: &dyn LinkIo, n: &Names, running
     })
 }
 
-/// 作る（POST /__desktop/shortcut）。→ {made, problems}。作れば断りは消える。
+/// 作る。→ {made, problems}。作れば断りは消える。
 pub fn make(p: &Paths, places: &[PathBuf], io: &dyn LinkIo, n: &Names) -> Result<Value, String> {
     let w = want(p, n);
     if !w.target.is_file() {
@@ -138,12 +119,11 @@ pub fn make(p: &Paths, places: &[PathBuf], io: &dyn LinkIo, n: &Names) -> Result
     Ok(json!({"made": made, "problems": problems}))
 }
 
-/// 「今後たずねない」（POST /__desktop/shortcut/decline）。
-pub fn decline(p: &Paths) -> Result<Value, String> {
+/// 「今後たずねない」。
+pub fn decline(p: &Paths) -> Result<(), String> {
     let mut rec = record(p);
     rec["declined"] = json!(true);
-    save(p, &rec)?;
-    Ok(json!({"declined": true}))
+    save(p, &rec)
 }
 
 /// 起動のたび: 置き場にあるこのアプリのショートカットの指す先・作業フォルダ・アイコンを直す。
@@ -158,7 +138,7 @@ pub fn maintain(p: &Paths, places: &[PathBuf], pinned: &[PathBuf], io: &dyn Link
     let refresh = |link: &Path, have: &Link| -> Option<String> {
         let why = if !opens_app(have, &w) {
             format!("指す先 {} → {}", have.target.display(), w.target.display())
-        } else if !same(&have.icon, &w.icon) {
+        } else if !same_place(&have.icon, &w.icon) {
             format!("アイコン {} → {}", have.icon.display(), w.icon.display())
         } else {
             return None;
@@ -236,7 +216,10 @@ pub mod tests {
         assert_eq!((s["shortcut"]["ask"].as_bool(), s["shortcut"]["declined"].as_bool()), (Some(false), Some(false)), "作れば断りは消える");
         for l in good_links(&p, &places, &io, &n) {
             let x = io.read(&l).unwrap();
-            assert!(same(&x.target, &p.app().join("App.exe")) && same(&x.workdir, &p.app()), "指す先も作業フォルダもこの PC の app");
+            assert!(
+                same_place(&x.target, &p.app().join("App.exe")) && same_place(&x.workdir, &p.app()),
+                "指す先も作業フォルダもこの PC の app"
+            );
         }
         std::fs::remove_file(places[0].join("App.lnk")).unwrap();
         assert_eq!(status(&p, &places, &io, &n, true)["shortcut"]["ask"], false, "1 つでもあれば尋ねない");
