@@ -147,4 +147,18 @@ mod tests {
         assert_eq!(left.len(), 1, "一時ファイルを残さない: {left:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    /// 置き場の JSON はほかの人も書ける。深い入れ子で落ちない（serde_json 1.0.157 より前は、部品の内部の名前を使った
+    /// 数十 KB のファイルでスタックがあふれ、起動のたびにアプリごと落ちた。RUSTSEC-2026-0650）。
+    #[test]
+    fn deeply_nested_json_does_not_crash() {
+        let mut body = "1".to_string();
+        for _ in 0..400 {
+            let text = format!("{}{body}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+            body = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        // 読めても断っても、戻ってくればよい（落ちるとプロセスごと止まる）
+        let _ = parse_json(body.as_bytes());
+        assert!(parse_json("[".repeat(100_000).as_bytes()).is_err(), "ふつうの深い入れ子は断る");
+    }
 }
