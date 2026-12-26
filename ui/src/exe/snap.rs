@@ -31,8 +31,25 @@ thread_local! {
     static VEILS: RefCell<Vec<(AnyWindowHandle, Area)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// 管理者に使用を止められているか（止められていれば、窓を出して理由を見せる）。
+fn stopped() -> bool {
+    let stopped = crate::fleet::banned();
+    if stopped {
+        send(Cmd::Show);
+    }
+    stopped
+}
+
+/// 撮っている途中か。
+pub fn busy() -> bool {
+    BUSY.load(Ordering::SeqCst)
+}
+
 /// 撮り始める（画面のボタン・メニューから。どの糸からでも）。wait 秒と、窓・メニューの消える間を待ってから写す。inside: この窓のボタンから。
 pub fn begin(take: Take, wait: u64, inside: bool) {
+    if stopped() {
+        return;
+    }
     if BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -47,7 +64,7 @@ pub fn begin(take: Take, wait: u64, inside: bool) {
 
 /// いますぐ写して、窓の糸へ渡す（どこでも効くキー・Windows のキーから。開いているメニューや知らせも写る）。
 pub fn grab_now(take: Take) {
-    if !BUSY.swap(true, Ordering::SeqCst) {
+    if !stopped() && !BUSY.swap(true, Ordering::SeqCst) {
         send(Cmd::Grabbed { take, inside: false, screens: screen::grab() });
     }
 }

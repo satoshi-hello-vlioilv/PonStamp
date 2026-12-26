@@ -17,8 +17,8 @@
 | 場所 | 中身 | 言葉 |
 |---|---|---|
 | `app/` | 名前の 1 か所の定義 `brand.json`・版と更新履歴 `version.json`・アイコン `stamp.ico` | JSON |
-| `core/` | 窓に依らない部品 `ps_core`（名前と版・release.json と名乗りの形・ZIP・指紋・配布と更新・保存・印影の描画・日付の書式・登録した印の並び・ものさし）。窓と道具が同じ決まりを使う | Rust |
-| `ui/` | 画面と窓（GPUI）。画面・常駐・保存・クリップボード・配布と更新・自己診断。画面を撮る `examples/shoot.rs` も | Rust |
+| `core/` | 窓に依らない部品 `ps_core`（名前と版・release.json と名乗りの形・ZIP・指紋・配布と更新・権限と利用状況・保存・印影の描画・日付の書式・登録した印の並び・ものさし）。窓と道具が同じ決まりを使う | Rust |
+| `ui/` | 画面と窓（GPUI）。画面・常駐・保存・クリップボード・配布と更新・管理（配布・利用状況・権限）・自己診断。画面を撮る `examples/shoot.rs` も | Rust |
 | `tools/` | 開発の道具 `ps-tools`（配る ZIP・版の記録・更新の通し・採点・Windows 向けの確かめ。試験も中に） | Rust |
 
 Rust はワークスペース（最上位の `Cargo.toml`・`Cargo.lock`・`target/`）。道具は `cargo tools <命令>`（`.cargo/config.toml` の別名）で動かす。Python は使わない。
@@ -58,7 +58,7 @@ PONSTAMP_LOCAL_ROOT=$(mktemp -d) PONSTAMP_SELFTEST=/tmp/st.json xvfb-run -a dbus
   日本語の字体（`fonts-ipafont`）が無いと印影を測れない。
 - Windows だけのコード（`#[cfg(windows)]`）は Linux の確かめではコンパイルされない。変えたときは `cargo tools wincheck` を通す
   （GPUI は Linux から Windows 向けに組めるので、窓全体を Windows 向けに clippy する）。本物の確かめは Windows の CI（`desktop.yml`）。
-- 起動・更新・配布の流れ（`core/src/` の `update.rs`・`distribute.rs`・`install.rs`、`ui/src/exe/main.rs`）を変えたら、`cargo tools verify --exe target/debug/PonStamp` の通しを
+- 起動・更新・配布の流れ（`core/src/` の `update.rs`・`distribute.rs`・`install.rs`・`place.rs`・`fleet.rs`・`access.rs`、`ui/src/exe/` の `main.rs`・`updater.rs`・`fleet.rs`）を変えたら、`cargo tools verify --exe target/debug/PonStamp` の通しを
   本物の窓で確かめる（Windows は CI。手元の Linux は `xvfb-run -a dbus-run-session --` の下で）。
 - 結果は**終了コードと「test result:」「OK / FAILED」の行で**読む。出力の最後の 1 行だけ（`tail -1` など）で判断しない
   （ワークスペースの試験はクレートごとに「test result:」が出て、最後の行は試験の無いクレートのこともある。前は最後の行の後ろに隠れた FAILED を

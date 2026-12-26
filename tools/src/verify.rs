@@ -14,17 +14,27 @@
 //! 6. 新しい PC（まっさらな作業場所）が配る入口を開くだけで、配る版をこの PC へ入れて開き、入口の置き場を更新の置き場にする
 //! 7. 古い版が常駐している間に、新しい版の exe（展開した ZIP）を開く → 古い窓は終わり、新しい版で開く
 //!    （1 つだけ起動の仕組みで古い窓が前に出るだけだと、直した版に移れない。1.0・1.1 の利用者はこれで、止まる版から抜けられなかった）
+//! 8. 使った記録が置き場に残り、管理者が見る一覧に出る
+//! 9. 管理者が使用を止めると、次に開いた窓は止まり、置き場に届かなくても止まったまま。許可に戻すと使える
+//! 10. 置き場を引っ越す（写して、前の置き場に行き先を残す）→ 開くだけで新しい置き場へ移り、記録・権限も引き継ぐ
 //!
 //! あわせて: 共有の配る形は 1 ファイルも変わらない・終わったあと窓が残らない。
 
 use crate::bundle;
 use crate::repo::{self, read_json};
+use ps_core::access::{self, Change, Role, Row, Table};
+use ps_core::distribute::{Layout, Who};
+use ps_core::fleet::{self, now, Order};
 use ps_core::pack::files_under;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// 通しの中で、この PC を使っている人（本物の名前を記録に残さない）。
+const LOGIN: &str = "verify-user";
+const PC: &str = "VERIFY-PC";
 
 const WAIT: Duration = Duration::from_secs(120);
 const WINDOWS: bool = cfg!(windows);
@@ -181,6 +191,8 @@ impl Run {
             ("HOME".into(), home.display().to_string()),
             ("USERPROFILE".into(), home.display().to_string()),
             ("PONSTAMP_LINK_DIRS".into(), links.iter().map(|l| l.display().to_string()).collect::<Vec<_>>().join(sep)),
+            ("USERNAME".into(), LOGIN.into()),
+            ("COMPUTERNAME".into(), PC.into()),
             ("PONSTAMP_AUTOSTART_DIR".into(), work.join("autostart").display().to_string()),
         ];
         Run { work: work.to_path_buf(), root: root.to_path_buf(), n: 0, links, env }
@@ -344,6 +356,58 @@ pub fn run(repo: &Path, exe: &Path, work: &Path) -> Result<bool, String> {
     let still: Vec<String> = leftovers(work, &b.exe).into_iter().filter(|x| old_pids.contains(&pid(x))).collect();
     c.check("7 古い版の窓は終わる", still.is_empty(), format!("{still:?}"));
     kill(&still);
+
+    // 8. 使った記録（1〜7 で開いた窓が残した物を、管理の画面と同じ道で読む）
+    let who = |login: &str, pc: &str| Who { login: login.into(), pc: pc.into() };
+    let home = fleet::Place(rel.join(&b.name));
+    let view = fleet::fleet(&home, &Table::default(), Some(&bump(&v, 1)), now());
+    let pcs = view["items"].as_array().cloned().unwrap_or_default();
+    let mine = pcs.iter().find(|x| x["pc"] == PC && x["login"] == LOGIN).cloned().unwrap_or(Value::Null);
+    c.check(
+        "8 使った記録が一覧に出る（起動の回数も）",
+        pcs.len() == 1 && mine["sessions"].as_i64().unwrap_or(0) >= 2 && mine["online"] == false,
+        &mine,
+    );
+
+    // 9. 使用の禁止と許可
+    let boss = who("verify-admin", "ADMIN-PC");
+    let row = Row {
+        id: String::new(),
+        rev: 0,
+        login: boss.login.clone(),
+        pc: String::new(),
+        role: Role::Developer,
+        on: true,
+        note: String::new(),
+    };
+    access::change(&home.access(), &b.app_id, &boss, Change::Put(row))?;
+    let table = Table::load(&home.access())?;
+    let key = [fleet::key_of(&who(LOGIN, PC))];
+    let order = |what: Order| fleet::order(&home, &table, &boss, &key, &what, "通しの確かめ", now());
+    let done = order(Order::Ban)?;
+    let s = shell(&r.open(&app_exe, "ban", WAIT));
+    c.check("9 使用を止めると、次に開いた窓が止まる", s["me"]["ban"]["reason"] == "通しの確かめ", format!("{done} {}", s["me"]));
+    let away = work.join("Releases-away");
+    std::fs::rename(&rel, &away).map_err(|e| e.to_string())?;
+    let s = shell(&r.open(&app_exe, "ban-offline", WAIT));
+    c.check("9 置き場に届かなくても、止まったまま", s["me"]["ban"].is_object() && s["me"]["linked"] == false, &s["me"]);
+    std::fs::rename(&away, &rel).map_err(|e| e.to_string())?;
+    order(Order::Allow)?;
+    let r9 = r.open(&app_exe, "allow", WAIT);
+    let s = shell(&r9);
+    c.check("9 許可に戻すと、使える", s["me"]["ban"].is_null() && r9.is_some_and(|x| x["ok"] == true), &s["me"]);
+
+    // 10. 置き場の引っ越し
+    let rel2 = work.join("Releases-new");
+    std::fs::create_dir_all(&rel2).map_err(|e| e.to_string())?;
+    let layout = Layout::new(&b.name, "", &b.name);
+    let notes = ps_core::place::go(Some(&rel), &rel2, &layout, &b.app_id, true, &boss, &|_, _, _| {})?;
+    let s = shell(&r.open(&app_exe, "moved", WAIT));
+    let same = std::fs::canonicalize(s_str(&s, "source")).ok() == std::fs::canonicalize(&rel2).ok();
+    c.check("10 開くだけで、新しい置き場へ移る", notes.is_empty() && same, format!("{} {notes:?}", s_str(&s, "source")));
+    let moved = fleet::fleet(&fleet::Place(rel2.join(&b.name)), &Table::default(), None, now());
+    let runs = moved["items"][0]["sessions"].as_i64().unwrap_or(0);
+    c.check("10 記録・権限を引き継ぐ", runs >= mine["sessions"].as_i64().unwrap_or(0) && s["me"]["managed"] == true, &moved["items"]);
 
     c.check("共有の配る形は 1 ファイルも変わらない", tree_digest(&share) == share_digest, "");
     std::thread::sleep(Duration::from_secs(2));

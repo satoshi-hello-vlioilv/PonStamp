@@ -44,6 +44,8 @@ pub struct Data {
     pub can_autostart: bool,
     pub autostart_on: bool,
     pub update: Option<String>,
+    /// 管理者に使用を止められている
+    pub banned: bool,
     /// 撮り方ごとのショートカットキーの字（使わないなら空）
     pub keys: [String; 3],
 }
@@ -58,6 +60,7 @@ impl Data {
             can_autostart: ctx.installed || ctx.dev,
             autostart_on: ctx.autostart_status()["on"] == true,
             update: ctx.updater.ready(),
+            banned: crate::fleet::banned(),
             keys: Take::ALL.map(|t| st[t.action().key].as_str().unwrap_or("").to_string()),
         }
     }
@@ -66,6 +69,10 @@ impl Data {
 /// メニューの中身を決める。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn spec(d: &Data) -> Vec<Item> {
+    if d.banned {
+        let stopped = text("open", "使用禁止になっています（押すと理由を見られます）", true);
+        return vec![stopped, Item::Sep, text("quit", "終了", true)];
+    }
     let presets = &d.preset_names;
     let mut items = vec![text("open", format!("{} を開く", brand().name), true), Item::Sep];
     for t in Take::ALL {
@@ -140,7 +147,7 @@ mod imp {
     }
 
     /// メニューの 1 行を押したときの動き。
-    fn on_menu(ctx: &Ctx, id: &str) -> Vec<Cmd> {
+    fn on_menu(ctx: &Arc<Ctx>, id: &str) -> Vec<Cmd> {
         match id {
             "open" => vec![Cmd::Show],
             "folder" | "shots" => match crate::backend::open_folder(ctx, if id == "shots" { Folder::Capture } else { Folder::Stamp }) {
@@ -239,6 +246,7 @@ mod tests {
             can_autostart: true,
             autostart_on: false,
             update: None,
+            banned: false,
             keys: ["Ctrl+Alt+S".into(), String::new(), "Ctrl+Alt+R".into()],
         }
     }
@@ -286,6 +294,11 @@ mod tests {
         let rows = ids(&d);
         assert_eq!(rows[rows.len() - 2], "update");
         assert_eq!(rows[rows.len() - 1], "quit");
+    }
+
+    #[test]
+    fn a_stopped_pc_can_only_see_why_and_quit() {
+        assert_eq!(ids(&Data { banned: true, update: Some("9.9.9".into()), ..data() }), ["open", "quit"]);
     }
 
     #[test]

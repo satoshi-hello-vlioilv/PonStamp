@@ -8,6 +8,7 @@ use gpui::{
     anchored, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window,
 };
+use ps_core::access::Role;
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
@@ -115,6 +116,11 @@ pub fn group(title: impl Into<SharedString>) -> Div {
 
 /// 入れる・切るのつまみ（押したときの動きは呼ぶ側が足す。can でなければ薄く出す）。
 pub fn switch(id: impl Into<ElementId>, on: bool, can: bool) -> Stateful<Div> {
+    switch_in(id, on, can, (pal::ACCENT, pal::CHIP_LINE))
+}
+
+/// 入・切の色を決めるつまみ（色: 入・切）。
+pub fn switch_in(id: impl Into<ElementId>, on: bool, can: bool, tones: (u32, u32)) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -124,11 +130,50 @@ pub fn switch(id: impl Into<ElementId>, on: bool, can: bool) -> Stateful<Div> {
         .h(u(22.))
         .p(u(2.))
         .rounded_full()
-        .bg(rgb(if on { pal::ACCENT } else { pal::CHIP_LINE }))
+        .bg(rgb(if on { tones.0 } else { tones.1 }))
         .when(on, |d| d.justify_end())
         .when(!can, |d| d.opacity(0.4))
         .when(can, |d| d.cursor_pointer())
         .child(div().size(u(18.)).rounded_full().bg(rgb(pal::ON_FILL)))
+}
+
+/// 状態の札（丸い小さな札。色は字・地の組）。
+pub fn chip(text: impl Into<SharedString>, (fg, bg): (u32, u32)) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(u(8.))
+        .h(u(22.))
+        .rounded_full()
+        .bg(rgb(bg))
+        .text_color(rgb(fg))
+        .text_size(u(fs::XS))
+        .font_weight(FontWeight::BOLD)
+        .whitespace_nowrap()
+        .child(text.into())
+}
+
+/// 権限区分の札（どこでも同じ色）。
+pub fn role_chip(label: &str) -> Div {
+    let tone = match Role::of(label) {
+        Some(Role::Developer) => pal::DEVELOPER,
+        Some(Role::Maintainer) => pal::MAINTAINER,
+        Some(Role::Operator) => pal::OPERATOR,
+        _ => pal::USER,
+    };
+    chip(label.to_string(), tone)
+}
+
+/// 進み具合の棒（0〜1）。
+pub fn bar(part: f32, tone: u32) -> Div {
+    div()
+        .w_full()
+        .h(u(6.))
+        .rounded_full()
+        .bg(rgb(pal::LINE))
+        .overflow_hidden()
+        .child(div().h_full().rounded_full().bg(rgb(tone)).w(gpui::relative(part.clamp(0.0, 1.0))))
 }
 
 /// 欄の名前（小さな灰色の字）。

@@ -14,6 +14,7 @@
 mod autostart;
 mod backend;
 mod clip;
+mod fleet;
 mod hotkeys;
 mod lnk;
 mod locate;
@@ -43,10 +44,11 @@ use ps_ui::on_main;
 use ps_ui::shell::MIN_VIEW;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use updater::Updater;
+use updater::{Source, Updater};
 
 /// 起動の最初に置き場を確かめるとき、届くのを待つ長さ（過ぎたら待たずに開き、裏の確かめに任せる）。
 const LAUNCH_CHECK_WAIT: Duration = Duration::from_secs(5);
@@ -80,6 +82,10 @@ pub enum Cmd {
     Copy(String),
     /// 更新の状態が変わった
     Update(Value),
+    /// 自分の権限・受けている指示が変わった
+    Me,
+    /// 管理者の更新の指示の時間が来た: 保存していない画像を保存してから開き直す
+    OrderedUpdate,
     /// 通知領域のメニューを作り直す・設定を画面で読み直す
     Refresh,
 }
@@ -107,6 +113,9 @@ pub struct Ctx {
     pub tray_only: bool,
     pub version: String,
     pub updater: Arc<Updater>,
+    pub fleet: fleet::Fleet,
+    /// 窓を隠しているか（開き直すとき、次の窓も同じ形で開く）
+    pub hidden: AtomicBool,
     /// 起動のときの知らせ（写せなかった・取り込めなかった等）。画面が出す
     pub notes: Mutex<Vec<String>>,
     pub selftest: Option<PathBuf>,
@@ -137,8 +146,14 @@ impl Ctx {
         distribute::Layout::new(st["releaseFolder"].as_str().unwrap_or(""), st["versionsFolder"].as_str().unwrap_or(""), &brand().name)
     }
 
-    pub fn update_source(&self) -> String {
-        updater::source_of(&self.paths, self.store.load()["updateSource"].as_str().unwrap_or(""))
+    pub fn source(&self) -> Source {
+        Source { path: updater::source_of(&self.paths, self.store.load()["updateSource"].as_str().unwrap_or("")), layout: self.layout() }
+    }
+
+    /// 更新の置き場を設定に書く（置き場が引っ越したとき）。
+    pub fn set_source(&self, to: &Path) -> Result<(), String> {
+        let patch = json!({"updateSource": to}).as_object().cloned().unwrap_or_default();
+        self.store.set_settings(&patch).map(|_| ())
     }
 
     pub fn autostart_status(&self) -> Value {
@@ -166,8 +181,9 @@ impl Ctx {
         }
     }
 
-    /// ショートカットキーを、いまの設定で届け出る（pause なら休ませる）。
+    /// ショートカットキーを、いまの設定で届け出る（pause なら休ませる。使用を止められている間も休ませる）。
     pub fn apply_hotkeys(&self, pause: bool) {
+        let pause = pause || fleet::banned();
         let problems = hotkeys::apply(&self.store.load(), pause);
         if !pause {
             for e in problems.as_object().into_iter().flatten().filter_map(|(_, e)| e.as_str()) {
@@ -213,9 +229,9 @@ fn dev_mode(me: &Path) -> bool {
 }
 
 /// 次の窓へ渡す引数（常駐で起こされたら、次も窓を出さない。頼み事つきで起こされたら、その頼みも渡す）。
-fn pass_args() -> Vec<String> {
+fn pass_args(hidden: bool) -> Vec<String> {
     let mut out = vec![];
-    if has_arg(autostart::TRAY_ARG) {
+    if hidden {
         out.push(autostart::TRAY_ARG.to_string());
     }
     if let Some(which) = copy_arg() {
@@ -246,8 +262,12 @@ fn ask_running(root: &Path) {
 
 /// exe を、この exe が終わるのを待つ印つきで起こす。
 fn spawn_waiting(exe: &Path) -> Result<(), String> {
+    spawn_next(exe, pass_args(has_arg(autostart::TRAY_ARG)))
+}
+
+fn spawn_next(exe: &Path, pass: Vec<String>) -> Result<(), String> {
     let mut args = vec!["--wait-pid".to_string(), std::process::id().to_string()];
-    args.extend(pass_args());
+    args.extend(pass);
     std::process::Command::new(exe)
         .args(&args)
         .current_dir(exe.parent().unwrap_or(Path::new(".")))
@@ -348,10 +368,11 @@ fn supersede(p: &Paths, me: &Path) {
 }
 
 /// 少し待ってから終わる（答えが画面へ届いてから）。
-pub fn exit_soon(code: i32, why: &str) {
-    let why = why.to_string();
+fn exit_soon(ctx: &Arc<Ctx>, code: i32, why: &str) {
+    let (ctx, why) = (ctx.clone(), why.to_string());
     std::thread::spawn(move || {
         std::thread::sleep(QUIT_DELAY);
+        fleet::Fleet::leave(&ctx);
         single::release();
         log(&format!("EXIT {why}"));
         std::process::exit(code);
@@ -359,12 +380,18 @@ pub fn exit_soon(code: i32, why: &str) {
 }
 
 /// 入口（この PC の app の exe）で開き直して、この窓を閉じる。入口はこの窓が終わるのを待ってから、版ごとの写しへ渡す。
-pub fn relaunch(ctx: &Ctx) -> Result<(), String> {
+/// 窓を隠していたなら、次も隠したまま開く。
+pub fn relaunch(ctx: &Arc<Ctx>) -> Result<(), String> {
     if !ctx.installed {
         return Err("この PC へ写したアプリで開いていないので、開き直せません".into());
     }
-    spawn_waiting(&ctx.paths.app().join(&brand().exe))?;
-    exit_soon(0, "開き直す（入口へ渡した）");
+    // 頼み事（コピー・撮影）は、画面が出る前に開き直すときだけ次へ渡す
+    let asked = ctx.pending.lock().unwrap().is_some();
+    let hidden = ctx.hidden.load(Ordering::SeqCst);
+    let pass =
+        if asked { pass_args(has_arg(autostart::TRAY_ARG)) } else { hidden.then(|| autostart::TRAY_ARG.to_string()).into_iter().collect() };
+    spawn_next(&ctx.paths.app().join(&brand().exe), pass)?;
+    exit_soon(ctx, 0, "開き直す（入口へ渡した）");
     Ok(())
 }
 
@@ -474,12 +501,14 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
             for c in cmds {
                 match c {
                     Cmd::Show => {
+                        ctx.hidden.store(false, Ordering::SeqCst);
                         let _ = cx.update_window(win, |_, window, cx| {
                             winctl::show(window);
                             on_main(cx, |me, cx| me.on_shown(window, cx));
                         });
                     }
                     Cmd::Hide => {
+                        ctx.hidden.store(true, Ordering::SeqCst);
                         let _ = cx.update_window(win, |_, window, _| winctl::hide(window));
                         if !told {
                             told = true;
@@ -498,6 +527,8 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                     Cmd::Snip => {
                         std::thread::spawn(|| snap::grab_now(Take::Region));
                     }
+                    // 使用を止められている間は、窓を出して理由を見せる
+                    Cmd::Copy(_) if fleet::banned() => send(Cmd::Show),
                     Cmd::Copy(which) => {
                         on_main(cx, |me, cx| me.copy_for(&which, cx));
                     }
@@ -505,6 +536,23 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                         on_main(cx, |me, cx| me.set_update(st, cx));
                         if let Some(t) = &tray {
                             t.refresh(&ctx);
+                        }
+                    }
+                    Cmd::Me => {
+                        ctx.apply_hotkeys(false);
+                        let me = ctx.fleet.status();
+                        on_main(cx, |v, cx| v.set_me(me, cx));
+                        if let Some(t) = &tray {
+                            t.refresh(&ctx);
+                        }
+                    }
+                    Cmd::OrderedUpdate => {
+                        // 撮っている途中なら、次の見回りに回す
+                        if !snap::busy() {
+                            on_main(cx, |me, cx| me.save_unsaved(cx));
+                            if let Err(e) = relaunch(&ctx) {
+                                log(&format!("FLEET {e}"));
+                            }
                         }
                     }
                     Cmd::Refresh => {
@@ -519,6 +567,7 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
             quit
         });
         if quit {
+            fleet::Fleet::leave(&ctx);
             single::release();
             if (ctx.installed || ctx.dev) && ctx.selftest.is_none() {
                 if let Err(e) = shellmenu::remove(&brand().name) {
@@ -590,14 +639,18 @@ fn main() {
         me.display()
     ));
     let selftest = std::env::var_os("PONSTAMP_SELFTEST").map(PathBuf::from);
+    let updater = Updater::new(paths.clone(), installed, current.clone());
+    let tray_only = (has_arg(autostart::TRAY_ARG) || asked().is_some()) && selftest.is_none();
     let ctx = Arc::new(Ctx {
-        updater: Updater::new(paths.clone(), installed, current.clone()),
+        fleet: fleet::Fleet::new(&updater),
+        hidden: AtomicBool::new(tray_only),
+        updater,
         paths,
         store,
         me,
         installed,
         dev,
-        tray_only: (has_arg(autostart::TRAY_ARG) || asked().is_some()) && selftest.is_none(),
+        tray_only,
         version: current,
         notes: Mutex::new(notes),
         selftest,
@@ -616,8 +669,20 @@ fn main() {
     if ctx.selftest.is_some() {
         selftest::arm(ctx.clone());
     }
-    let src = ctx.clone();
-    ctx.updater.run(move || src.update_source(), log);
+    let (src, dst) = (ctx.clone(), ctx.clone());
+    let moved = move |to: &Path| match dst.set_source(to) {
+        Ok(()) => {
+            log(&format!("UPDATE 更新の置き場が {} に変わりました", to.display()));
+            send(Cmd::Refresh);
+            true
+        }
+        Err(e) => {
+            log(&format!("UPDATE 新しい置き場を設定に書けません: {e}"));
+            false
+        }
+    };
+    ctx.updater.run(move || src.source(), moved, log);
+    fleet::Fleet::run(&ctx);
 
     let rx = Mutex::new(Some(rx));
     gpui_platform::application().with_assets(ps_ui::Assets).run(move |cx: &mut App| {

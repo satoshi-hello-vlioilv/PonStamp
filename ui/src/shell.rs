@@ -1,9 +1,10 @@
 //! 画面の枠組みと状態。
 //!
-//! 画面は 1 つの `MainView` が持つ。見出しの帯（画面の切り替え）と 3 つの画面: ホーム（home.rs）・電子印（左の帯＝登録した印・入力の列・
-//! 印と「大きさと風合い」。rail.rs・panel.rs・stage.rs）・画面キャプチャ（capture.rs の `CaptureView`）。その上に、重ねて出す窓（設定・更新履歴・
+//! 画面は 1 つの `MainView` が持つ。見出しの帯（画面の切り替え）と画面: ホーム（home.rs）・電子印（左の帯＝登録した印・入力の列・
+//! 印と「大きさと風合い」。rail.rs・panel.rs・stage.rs）・画面キャプチャ（capture.rs の `CaptureView`）・管理（admin の `AdminView`。管理者だけ）。その上に、重ねて出す窓（設定・更新履歴・
 //! 大きさの確かめ・登録名。dialogs.rs・settings.rs）と右下の知らせ。
 
+use crate::admin::{self, AdminView, Tab};
 use crate::api::{api, run, strings, Backend, Folder, Res, Take};
 use crate::capture::{self, CaptureView, StampPick};
 use crate::icons::{icon, Ic};
@@ -27,10 +28,12 @@ use ps_core::stamp::{export_png, FontBook, Kind, Settings};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 画面の文字の大きさの段（%）。
 pub const ZOOM_STEPS: [u32; 5] = [90, 100, 110, 125, 140];
+/// おすすめの更新を「あとで」にしてから、また知らせるまで。
+const AGAIN: Duration = Duration::from_secs(4 * 3600);
 /// 窓の最小の大きさ（exe が窓に渡す）。画面の倍率で拡大した後がこれを下回らない所までが上限。
 pub const MIN_VIEW: (f32, f32) = (900.0, 620.0);
 const ZOOM_CAPPED: &str = "この窓の大きさでは、これより大きくできません（窓を広げると大きくできます）";
@@ -41,12 +44,17 @@ pub enum Page {
     Home,
     Stamp,
     Capture,
+    Admin,
 }
 
 impl Page {
     /// 見出しの帯に並べる順と、名前・絵。
-    const TABS: [(Page, &'static str, Ic); 3] =
-        [(Page::Home, "ホーム", Ic::House), (Page::Capture, "画面キャプチャ", Ic::Camera), (Page::Stamp, "電子印", Ic::Stamp)];
+    const TABS: [(Page, &'static str, Ic); 4] = [
+        (Page::Home, "ホーム", Ic::House),
+        (Page::Capture, "画面キャプチャ", Ic::Camera),
+        (Page::Stamp, "電子印", Ic::Stamp),
+        (Page::Admin, "管理", Ic::ShieldCheck),
+    ];
 }
 
 /// 重ねて出す窓。
@@ -79,6 +87,12 @@ pub struct MainView {
     pub(crate) focus: FocusHandle,
     pub(crate) page: Page,
     pub(crate) capture: Entity<CaptureView>,
+    pub admin: Entity<AdminView>,
+    /// 更新の指示で開き直す時刻と、残りを描き直す係
+    pub(crate) order_due: Option<Instant>,
+    pub(crate) order_task: Option<Task<()>>,
+    /// 自分の権限の小窓を開いているか
+    pub(crate) me_open: bool,
     /// 新しい組み合わせを打っている途中のショートカットキー（設定のキー）
     pub(crate) recording: Option<&'static str>,
     pub(crate) s: Settings,
@@ -114,8 +128,6 @@ pub struct MainView {
     pub(crate) in_out: Entity<InputState>,
     pub(crate) in_capture: Entity<InputState>,
     pub(crate) in_source: Entity<InputState>,
-    pub(crate) in_relf: Entity<InputState>,
-    pub(crate) in_verf: Entity<InputState>,
     pub(crate) in_color: Entity<ColorPickerState>,
     // つまみ（印の大きさ・字の大きさ・枠の太さ・字の太さ・かすれ・傾き）
     pub(crate) sl: [Entity<SliderState>; 6],
@@ -127,11 +139,7 @@ pub struct MainView {
     pub(crate) thumbs: HashMap<String, Arc<RenderImage>>,
     save_task: Option<Task<()>>,
     // 設定の窓
-    pub(crate) release: Option<Value>,
-    pub(crate) release_busy: bool,
     pub(crate) probe_msg: Option<(bool, String)>,
-    pub(crate) armed_remove: Option<String>,
-    pub(crate) dist_open: bool,
     pub(crate) ruler: Option<Arc<RenderImage>>,
     pub(crate) changelog: Vec<Value>,
 }
@@ -229,6 +237,10 @@ impl MainView {
             focus: cx.focus_handle(),
             page: Page::Home,
             capture: cx.new(|cx| CaptureView::new(window, cx)),
+            admin: cx.new(|cx| AdminView::new(window, cx)),
+            order_due: None,
+            order_task: None,
+            me_open: false,
             recording: None,
             in_dept: text_input(window, cx, "例：総務課"),
             in_name: text_input(window, cx, "例：山田"),
@@ -240,8 +252,6 @@ impl MainView {
             in_out: text_input(window, cx, "PNG の保存先フォルダ"),
             in_capture: text_input(window, cx, "撮った画像の保存先フォルダ"),
             in_source: text_input(window, cx, "例: \\\\server\\共有\\Releases"),
-            in_relf: text_input(window, cx, "PonStamp"),
-            in_verf: text_input(window, cx, "versions"),
             in_color: cx.new(|cx| ColorPickerState::new(window, cx)),
             sl,
             shown_tpl: s.date_tpl.clone(),
@@ -267,11 +277,7 @@ impl MainView {
             preview_task: None,
             thumbs: HashMap::new(),
             save_task: None,
-            release: None,
-            release_busy: false,
             probe_msg: None,
-            armed_remove: None,
-            dist_open: false,
             ruler: None,
             changelog,
         };
@@ -284,6 +290,12 @@ impl MainView {
         })
         .detach();
         cx.subscribe(&me.capture.clone(), |this, _, ev: &capture::Event, cx| this.on_capture(ev, cx)).detach();
+        cx.subscribe_in(&me.admin.clone(), window, |this, _, ev: &admin::Event, window, cx| match ev {
+            admin::Event::Say(text, err) => this.say(text.clone(), *err, cx),
+            admin::Event::Settings => this.open_dialog(Dialog::Settings, window, cx),
+        })
+        .detach();
+        me.sync_order(cx);
         me.sync_capture(cx);
         me.sync_inputs(window, cx);
         window.focus(&me.focus, cx);
@@ -467,11 +479,11 @@ impl MainView {
     /// 画面の倍率の隣の段（up: 大きい方）。端なら None。
     fn next_zoom(&self, up: bool, window: &Window) -> Option<u32> {
         let steps = self.zoom_steps(window);
-        let pos = steps.iter().position(|&v| v == self.zoom).unwrap_or(0);
+        // いまの倍率が段に無いこともある（大きくしてから窓を縮めたとき）。値の大小で隣を選ぶ
         if up {
-            steps.get(pos + 1).copied()
+            steps.into_iter().find(|&v| v > self.zoom)
         } else {
-            pos.checked_sub(1).map(|p| steps[p])
+            steps.into_iter().rev().find(|&v| v < self.zoom)
         }
     }
 
@@ -648,11 +660,32 @@ impl MainView {
 
     /// 画面を切り替える。
     pub(crate) fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Admin && page != Page::Admin {
+            self.admin.update(cx, |v, _| v.hide());
+        }
         self.page = page;
         self.menu = None;
         self.sync_capture(cx);
         window.focus(&self.focus.clone(), cx);
         cx.notify();
+    }
+
+    /// 管理の画面を開く（tab: 見せる面）。
+    pub fn open_admin(&mut self, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = Dialog::None;
+        self.go(Page::Admin, window, cx);
+        self.admin.update(cx, |v, cx| {
+            let tab = tab.unwrap_or(v.tab);
+            v.show(tab, cx)
+        });
+    }
+
+    /// 管理の画面を見られなくなったら、ホームへ戻す。
+    pub(crate) fn leave_admin(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Admin {
+            self.admin.update(cx, |v, _| v.hide());
+            self.page = Page::Home;
+        }
     }
 
     /// ショートカットキーの字（撮り方の順。使わない・ほかのアプリが使っていて効かない物は空）。
@@ -721,7 +754,7 @@ impl MainView {
     /// 撮った画像を保存し、窓が隠れていても分かるよう、窓の知らせで言う（右下の札から）。
     pub fn save_shot_aloud(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.capture.read(cx).doc().cloned() else { return };
-        let name = ps_core::shot::file_base(chrono::Local::now().naive_local());
+        let name = ps_core::shot::file_base(ps_core::fleet::now());
         self.ask(
             cx,
             move |b| b.save_png(doc.png()?, &name, doc.dpi(), Folder::Capture),
@@ -738,7 +771,7 @@ impl MainView {
     /// 書き込んだ画像を保存する。
     pub fn save_shot(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.capture.read(cx).doc().cloned() else { return };
-        let (dpi, name) = (doc.dpi(), ps_core::shot::file_base(chrono::Local::now().naive_local()));
+        let (dpi, name) = (doc.dpi(), ps_core::shot::file_base(ps_core::fleet::now()));
         self.save_out(move || doc.png(), dpi, name, Folder::Capture, cx);
     }
 
@@ -944,7 +977,15 @@ impl MainView {
             cx.stop_propagation();
             return;
         }
+        if self.st["me"]["ban"].is_object() {
+            return;
+        }
+        if k == "escape" && self.page == Page::Admin && self.dialog == Dialog::None && self.admin.update(cx, |v, cx| v.escape(cx)) {
+            cx.stop_propagation();
+            return;
+        }
         if k == "escape" {
+            self.me_open = false;
             self.close_top(window, cx);
             return;
         }
@@ -974,7 +1015,9 @@ impl MainView {
     pub(crate) fn notes(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         let u = &self.st["update"];
-        if u["state"] == "ready" && !self.hidden_notes.contains("update") {
+        if self.st["me"]["update"].is_object() {
+            out.push(("order".to_string(), String::new()));
+        } else if u["state"] == "ready" && !self.hidden_notes.contains("update") {
             out.push(("update".to_string(), String::new()));
         }
         if self.st["shortcut"]["ask"] == true && !self.hidden_notes.contains("shortcut") {
@@ -993,6 +1036,17 @@ impl MainView {
     pub fn set_update(&mut self, u: Value, cx: &mut Context<Self>) {
         self.st["update"] = u;
         cx.notify();
+    }
+
+    /// 保存していない画像をすべて保存する（管理者の指示で開き直す前に。撮った画像はアプリを終えると消えるため）。
+    pub fn save_unsaved(&mut self, cx: &mut Context<Self>) {
+        let backend = api(cx).0;
+        let name = ps_core::shot::file_base(ps_core::fleet::now());
+        self.capture.update(cx, |v, _| {
+            for s in v.shots.iter_mut().filter(|s| !s.saved) {
+                s.saved = s.doc.png().and_then(|png| backend.save_png(png, &name, s.doc.dpi(), Folder::Capture)).is_ok();
+            }
+        });
     }
 
     /// いまの印の設定（撮影・試験・自己診断が見る）。
@@ -1040,6 +1094,7 @@ impl Render for MainView {
             .when(!notes.is_empty(), |d| d.child(self.notices(notes, cx)))
             .child(match self.page {
                 Page::Home => self.home(window, cx).into_any_element(),
+                Page::Admin => div().flex().flex_1().w_full().min_h_0().child(self.admin.clone()).into_any_element(),
                 Page::Capture => div().flex().flex_1().min_h_0().child(self.capture.clone()).into_any_element(),
                 Page::Stamp => div()
                     .flex()
@@ -1050,6 +1105,7 @@ impl Render for MainView {
                     .into_any_element(),
             })
             .children(self.dialog_overlay(window, cx))
+            .children(self.ban_veil(cx))
             .children(self.toast_view(cx))
     }
 }
@@ -1059,7 +1115,9 @@ impl MainView {
 
     /// 画面の切り替え（ホーム・画面キャプチャ・電子印）。
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        seg().ml(u(10.)).children(Page::TABS.map(|(p, name, ic)| {
+        // 「管理」は、管理する人と、いま開いている人にだけ出す
+        let admin = self.admin_tab() || self.page == Page::Admin;
+        seg().ml(u(10.)).children(Page::TABS.into_iter().filter(|t| t.0 != Page::Admin || admin).map(|(p, name, ic)| {
             let on = self.page == p;
             seg_btn(
                 format!("tab-{name}"),
@@ -1067,7 +1125,9 @@ impl MainView {
                 on,
             )
             .px(u(14.))
-            .on_click(cx.listener(move |this, _, window, cx| this.go(p, window, cx)))
+            .on_click(cx.listener(
+                move |this, _, window, cx| if p == Page::Admin { this.open_admin(None, window, cx) } else { this.go(p, window, cx) },
+            ))
         }))
     }
 
@@ -1179,9 +1239,10 @@ impl MainView {
                                     })),
                             ),
                     )
+                    .children(self.me_chip(window, cx))
                     .child(
                         btn_small("btnSettings", if ready { "設定　● 新しい版" } else { "設定" })
-                            .tooltip(tip("保存先・解像度・常駐・更新・配布"))
+                            .tooltip(tip("保存先・解像度・常駐・更新"))
                             .on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Settings, window, cx))),
                     ),
             )
@@ -1189,10 +1250,41 @@ impl MainView {
 
     // ------------------------------------------------------------ 起動の知らせ
 
+    /// 管理者が、配っている版をおすすめにしているか。
+    fn urged(&self) -> bool {
+        self.st["update"]["distributed"]["recommended"].is_object()
+    }
+
+    /// 更新の知らせを引っ込める。おすすめの更新は、少ししたらまた出す。
+    fn later(&mut self, cx: &mut Context<Self>) {
+        self.hidden_notes.insert("update".into());
+        if self.urged() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(AGAIN).await;
+                this.update(cx, |me, cx| {
+                    me.hidden_notes.remove("update");
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     fn notices(&self, notes: Vec<(String, String)>, cx: &mut Context<Self>) -> impl IntoElement {
         let ready = ver_text(self.st["update"]["ready"].as_str().unwrap_or(""));
+        let urged = self.urged();
         div().flex().flex_col().flex_none().gap(u(6.)).px(u(16.)).py(u(8.)).children(notes.into_iter().map(|(id, text)| {
+            if id == "order" {
+                return self.order_notice(cx).unwrap_or_else(|| div().into_any_element());
+            }
             let (mark, tone, body): (&str, u32, String) = match id.as_str() {
+                "update" if urged => (
+                    "★",
+                    pal::WARN,
+                    format!("管理者のおすすめ: 新しい版 {ready} に更新してください。開き直すと入れ替わります（いまの作業はそのまま覚えています）。"),
+                ),
                 "update" => (
                     "↑",
                     pal::FOCUS,
@@ -1215,7 +1307,7 @@ impl MainView {
                             btn_primary_small("noteApply", "開き直して更新する")
                                 .on_click(cx.listener(|this, _, _, cx| this.update_apply(cx))),
                         )
-                        .child(btn_quiet("noteLater", "あとで").on_click(hide(id.clone())));
+                        .child(btn_quiet("noteLater", if urged { "4 時間後にまた知らせる" } else { "あとで" }).on_click(cx.listener(|this, _, _, cx| this.later(cx))));
                 }
                 "shortcut" => {
                     acts = acts
@@ -1239,6 +1331,7 @@ impl MainView {
                 .child(div().font_weight(FontWeight::BOLD).text_color(rgb(tone)).child(mark))
                 .child(div().flex_1().child(body))
                 .child(acts)
+                .into_any_element()
         }))
     }
 
@@ -1292,12 +1385,7 @@ impl MainView {
         work: impl FnOnce(&dyn Backend) -> Res<T> + Send + 'static,
         done: impl FnOnce(&mut Self, Res<T>, &mut Context<Self>) + 'static,
     ) {
-        let t = run(cx, work);
-        cx.spawn(async move |this, cx| {
-            let r = t.await;
-            this.update(cx, |me, cx| done(me, r, cx)).ok();
-        })
-        .detach();
+        crate::api::ask(cx, work, done);
     }
 
     /// `ask` のうち、失敗はその文を知らせるだけでよい物。
@@ -1347,6 +1435,7 @@ impl MainView {
     /// 窓の答え（load）を読み直す。
     pub fn refresh(&mut self, st: Value, cx: &mut Context<Self>) {
         self.st = st;
+        self.sync_order(cx);
         self.sync_capture(cx);
         cx.notify();
     }

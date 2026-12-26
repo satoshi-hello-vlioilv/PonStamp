@@ -3,12 +3,14 @@
 //! 窓（exe）と撮影の道具（examples/shoot.rs）が同じ画面を使う。
 //!   - theme: 色と文字の決まり
 //!   - shell: 画面の枠組みと状態（home＝はじめの画面・電子印〈panel・stage・rail〉・capture＝画面キャプチャ・dialogs・settings）
+//!   - admin: 管理の画面（配布・利用状況・アクセス権限。table＝表の共通の部品）と、orders: 管理者の指示を受ける側（覆い・帯・自分の札）
 //!   - overlay・card: 窓とは別に出す物（撮る所を選ぶ幕・撮り終えた知らせの札）
 //!   - api: 窓への問い合わせの口（本物は exe、作り物は demo）
 
 /// 部品の絵の置き場（窓と撮影の道具が、アプリを作るときに渡す。無いと絵が描かれない）。
 pub use icons::Assets;
 
+pub mod admin;
 pub mod api;
 pub mod capture;
 pub mod card;
@@ -17,6 +19,7 @@ mod dialogs;
 mod home;
 pub mod icons;
 pub mod imaging;
+mod orders;
 pub mod overlay;
 mod panel;
 mod rail;
@@ -24,6 +27,7 @@ pub mod scenes;
 pub mod settings;
 pub mod shell;
 mod stage;
+mod table;
 pub mod theme;
 pub mod widgets;
 
