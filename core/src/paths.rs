@@ -13,6 +13,7 @@
 //!   install.json             ショートカットの記録（「今後たずねない」）
 //!   entry.json               配る入口から入れた PC が控えた、入口の置き場（更新の置き場の候補になる）
 //!   want.json                配る版（置き場の distribute.json の写し）
+//!   me.json                  自分の権限と受けている指示の控え（置き場に届かない間も、最後に確かめた物のまま）
 //!   icon\<指紋>.ico          ショートカットが指すアイコン
 //!   logs\app.log             記録
 //! ```
@@ -67,6 +68,10 @@ impl Paths {
     pub fn entry_record(&self) -> PathBuf {
         self.root.join("entry.json")
     }
+    /// 自分の権限と、受けている指示の控え（置き場に届かない間も、最後に確かめた物のまま）
+    pub fn me(&self) -> PathBuf {
+        self.root.join("me.json")
+    }
     pub fn icons(&self) -> PathBuf {
         self.root.join("icon")
     }
@@ -86,6 +91,16 @@ pub fn parse_json(body: &[u8]) -> serde_json::Result<Value> {
 /// JSON を読む。無い・読めなければ None。
 pub fn read_json(p: &Path) -> Option<Value> {
     parse_json(&std::fs::read(p).ok()?).ok()
+}
+
+/// 置き場のファイルを読む。無いと言えるのは、置き場 root に届いていて、そのファイルだけが無いとき。
+/// 回線が切れた・読めない・壊れているのを「無い」と取り違えると、止めた PC が使えるようになるなど、決まりが外れてしまう。
+pub fn read_known(p: &Path, root: &Path) -> Result<Option<Value>, String> {
+    match std::fs::read(p) {
+        Ok(b) => parse_json(&b).map(Some).map_err(|e| format!("{} の形が違います: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.is_dir() => Ok(None),
+        Err(e) => Err(format!("{} を読めません: {e}", p.display())),
+    }
 }
 
 /// 同じ場所か（リンク・短い名前などの書き方の違いは、実際の場所に直して比べる。Windows は大文字・小文字を見ない）。

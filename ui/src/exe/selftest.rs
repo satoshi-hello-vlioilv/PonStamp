@@ -10,6 +10,7 @@ use crate::{locate::log, Ctx};
 use gpui::{App, AsyncApp};
 use ps_core::install;
 use ps_core::stamp::{export_png, Kind, Settings};
+use ps_ui::admin::Tab;
 use ps_ui::api::{Folder, Take};
 use ps_ui::on_main;
 use serde_json::{json, Value};
@@ -198,6 +199,26 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
         cx.update(|cx| crate::snap::type_on_veil("f", cx));
         let shots = wait_shots(cx, 3).await;
         run.check("Windows のキーから撮れる", shots == 3, format!("{shots} 枚"));
+        // 5d. 管理の画面: 3 つの面を順に描き、置き場に届くなら、画面と同じ口で中身を読める
+        for tab in [Tab::Release, Tab::Fleet, Tab::Access] {
+            cx.update(|cx| {
+                let main = cx.windows().into_iter().next();
+                main.map(|w| w.update(cx, |_, window, cx| on_main(cx, |me, cx| me.open_admin(Some(tab), window, cx))))
+            });
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+        }
+        let b = backend.clone();
+        let (place, read) = cx
+            .background_executor()
+            .spawn(async move { (b.release_view(false), [b.fleet_view(), b.access_view(), b.fleet_sessions(None, 10)]) })
+            .await;
+        let there = place.as_ref().is_ok_and(|v| v["reachable"] == true);
+        let failed: Vec<String> = read.into_iter().filter_map(Result::err).collect();
+        run.check(
+            "管理の画面が、置き場の中身を読める",
+            place.is_ok() && there == failed.is_empty(),
+            format!("届く: {there} {}", failed.join(" / ")),
+        );
         // 6. 画面の止まりが無い
         let panics = PANICS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         run.check("画面のエラーが無い", panics.is_empty(), panics.join(" / "));
@@ -208,7 +229,7 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
 }
 
 /// 自己診断の結果に窓の側の確かめを足して書き、終わる（PONSTAMP_SELFTEST が無ければ何もしない）。
-pub fn finish(ctx: &Ctx, mut result: Value) {
+pub fn finish(ctx: &Arc<Ctx>, mut result: Value) {
     let Some(path) = &ctx.selftest else { return };
     if DONE.set(()).is_err() {
         return;
@@ -240,9 +261,11 @@ pub fn finish(ctx: &Ctx, mut result: Value) {
     result["ok"] = json!(ok);
     result["shell"] = json!({
         "version": ctx.version, "installed": ctx.installed, "exe": ctx.me, "root": ctx.paths.root, "update": ctx.updater.status(),
-        "notes": ctx.notes.lock().unwrap().clone(), "autostart": ctx.autostart_status(), "source": ctx.update_source(),
+        "notes": ctx.notes.lock().unwrap().clone(), "autostart": ctx.autostart_status(), "source": ctx.source().path,
         "install": install::status(&ctx.paths, &crate::lnk::places(), &crate::lnk::OsLinks, &ctx.names(), ctx.installed),
     });
+    result["shell"]["me"] = ctx.fleet.status();
+    crate::fleet::Fleet::leave(ctx);
     let _ = std::fs::write(path, serde_json::to_vec_pretty(&result).unwrap_or_default());
     log(&format!("SELFTEST ok={ok}"));
     crate::single::release();

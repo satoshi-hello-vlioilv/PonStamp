@@ -3,11 +3,16 @@
 //! 置き場・保存先に触る重い物（共有・BOX は遅い）は、画面が裏の糸から呼ぶ。失敗は利用者に見せる日本語の文で返す。
 
 use crate::{autostart, clip, lnk, send, snap, snipkey, Cmd, Ctx};
+use ps_core::access::{self, Change, Changed, Row, Table};
 use ps_core::brand::brand;
+use ps_core::fleet::{self, Order, Place};
 use ps_core::hotkey::ACTIONS;
+use ps_core::paths::read_json;
+use ps_core::release::DISTRIBUTE;
 use ps_core::{files, install, pngx};
 use ps_ui::api::{Backend, Folder, Res, Take};
 use serde_json::{json, Map, Value};
+use std::path::Path;
 use std::sync::Arc;
 
 pub struct Real {
@@ -28,6 +33,38 @@ pub fn open_folder(ctx: &Ctx, which: Folder) -> Result<(), String> {
     std::process::Command::new(opener).arg(&dir).spawn().map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", dir.display()))
 }
 
+fn now() -> chrono::NaiveDateTime {
+    chrono::Local::now().naive_local()
+}
+
+impl Real {
+    /// 管理の置き場と、権限の表。見るだけの人にも出すが、見られない区分には断る。
+    fn managed(&self) -> Res<(Place, Table)> {
+        let home = self.ctx.updater.home(&self.ctx.source())?;
+        let table = Table::load(&home.access())?;
+        if !table.grant(&self.ctx.updater.who).can_view() {
+            return Err("管理の画面を開ける権限がありません".into());
+        }
+        Ok((home, table))
+    }
+
+    /// 管理する人だけの操作の門。
+    fn manager(&self) -> Res<Place> {
+        let (home, table) = self.managed()?;
+        if !table.grant(&self.ctx.updater.who).can_manage() {
+            return Err("この操作ができるのは、開発者・メンテナンス者だけです".into());
+        }
+        Ok(home)
+    }
+
+    fn access_answer(&self, home: &Place, table: &Table) -> Value {
+        let who = &self.ctx.updater.who;
+        let mut me = table.grant(who).to_value();
+        (me["login"], me["pc"]) = (json!(who.login), json!(who.pc));
+        json!({"rows": table.rows.iter().map(Row::to_value).collect::<Vec<_>>(), "me": me, "place": home.0})
+    }
+}
+
 impl Backend for Real {
     fn load(&self) -> Value {
         let ctx = &self.ctx;
@@ -45,7 +82,8 @@ impl Backend for Real {
             json!({"ask": false})
         };
         st["update"] = ctx.updater.status();
-        st["updateSourceUsed"] = json!(ctx.update_source());
+        st["updateSourceUsed"] = json!(ctx.source().path);
+        st["me"] = ctx.fleet.status();
         st["hotkeyProblems"] = ctx.hotkey_problems.lock().unwrap().clone();
         st["notes"] = json!(ctx.notes.lock().unwrap().clone());
         st
@@ -158,24 +196,108 @@ impl Backend for Real {
         install::decline(&self.ctx.paths)
     }
 
-    fn release_view(&self) -> Res<Value> {
-        let ctx = &self.ctx;
-        Ok(ctx.updater.release_view(&ctx.update_source(), &ctx.layout()))
+    fn release_view(&self, cached: bool) -> Res<Value> {
+        Ok(self.ctx.updater.release_view(&self.ctx.source(), cached))
+    }
+
+    fn release_progress(&self) -> Value {
+        self.ctx.updater.progress()
     }
 
     fn release_place(&self, name: &str, zip: Vec<u8>) -> Res<Value> {
-        let ctx = &self.ctx;
-        ctx.updater.place(&ctx.update_source(), &ctx.layout(), name, &zip)
+        self.ctx.updater.place(&self.ctx.source(), name, &zip)
     }
 
     fn release_distribute(&self, version: &str) -> Res<Value> {
-        let ctx = &self.ctx;
-        ctx.updater.distribute(&ctx.update_source(), &ctx.layout(), version)
+        self.ctx.updater.distribute(&self.ctx.source(), version)
     }
 
     fn release_remove(&self, version: &str) -> Res<Value> {
-        let ctx = &self.ctx;
-        ctx.updater.remove(&ctx.update_source(), version)
+        self.ctx.updater.remove(&self.ctx.source(), version)
+    }
+
+    fn release_recommend(&self, version: &str, on: bool) -> Res<Value> {
+        self.ctx.updater.recommend(&self.ctx.source(), version, on)
+    }
+
+    fn place_plan(&self, to: &str, copy: bool) -> Res<Value> {
+        self.ctx.updater.move_plan(&self.ctx.source(), Path::new(to), copy)
+    }
+
+    fn place_move(&self, to: &str, copy: bool) -> Res<Value> {
+        let notes = self.ctx.updater.move_to(&self.ctx.source(), Path::new(to), copy)?;
+        self.ctx.set_source(Path::new(to))?;
+        self.ctx.updater.wake();
+        self.ctx.fleet.wake();
+        send(Cmd::Refresh);
+        Ok(json!(notes))
+    }
+
+    fn access_view(&self) -> Res<Value> {
+        let (home, table) = self.managed()?;
+        Ok(self.access_answer(&home, &table))
+    }
+
+    fn access_change(&self, row: Value, remove: bool) -> Res<Value> {
+        let (home, _) = self.managed()?;
+        let change = if remove {
+            Change::Remove(row["id"].as_str().unwrap_or("").into(), row["rev"].as_u64().unwrap_or(0))
+        } else {
+            Change::Put(Row::from_value(&row).ok_or("権限区分を選んでください")?)
+        };
+        Ok(match access::change(&home.access(), &brand().app_id, &self.ctx.updater.who, change)? {
+            Changed::Conflict(row) => json!({"conflict": row.to_value()}),
+            Changed::Done(table, id) => {
+                self.ctx.fleet.wake();
+                let mut v = self.access_answer(&home, &table);
+                v["id"] = json!(id);
+                v
+            }
+        })
+    }
+
+    fn fleet_view(&self) -> Res<Value> {
+        let (home, table) = self.managed()?;
+        let d = read_json(&home.0.join(DISTRIBUTE));
+        let mut v = fleet::fleet(&home, &table, d.as_ref().and_then(|d| d["version"].as_str()), now());
+        v["me"] = table.grant(&self.ctx.updater.who).to_value();
+        v["key"] = json!(fleet::key_of(&self.ctx.updater.who));
+        v["place"] = json!(home.0);
+        Ok(v)
+    }
+
+    fn fleet_sessions(&self, key: Option<&str>, limit: usize) -> Res<Value> {
+        let (home, table) = self.managed()?;
+        Ok(fleet::sessions(&home, &table, key, limit, now()))
+    }
+
+    fn fleet_order(&self, order: Order, keys: &[String], reason: &str) -> Res<Value> {
+        let (home, table) = self.managed()?;
+        fleet::order(&home, &table, &self.ctx.updater.who, keys, &order, reason, now())
+    }
+
+    fn fleet_forget(&self, key: &str) -> Res<()> {
+        fleet::forget(&self.manager()?, key, now())
+    }
+
+    fn fleet_keep(&self, days: i64) -> Res<usize> {
+        let home = self.manager()?;
+        home.set_keep_days(days)?;
+        Ok(home.prune(None, now()).1)
+    }
+
+    fn order_recheck(&self) -> Res<()> {
+        self.ctx.fleet.wake();
+        Ok(())
+    }
+
+    fn order_delay(&self) -> Res<Value> {
+        self.ctx.fleet.delay()?;
+        Ok(self.ctx.fleet.status())
+    }
+
+    fn quit(&self) {
+        send(Cmd::Quit);
     }
 
     fn notify(&self, text: &str) {

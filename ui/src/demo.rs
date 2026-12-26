@@ -1,8 +1,12 @@
 //! 作り物の窓（撮影の道具・試験が使う）。窓だけが答えること（保存・常駐・ショートカット・更新・配布）に、決まった答えを返す。
 //! 登録した印と設定は覚える（画面の操作が、保存を通って読み戻せる）。
 
-use crate::api::{Backend, Folder, Res, Take};
+use crate::api::{Backend, Folder, Order, Res, Take};
+use ps_core::access::{self, Role, Table};
+use ps_core::distribute::Who;
+use ps_core::fleet;
 use ps_core::hotkey::ACTIONS;
+use ps_core::paths::now_text;
 use ps_core::shot::{Area, Screen};
 use ps_core::stamp::FontBook;
 use serde_json::{json, Map, Value};
@@ -11,6 +15,7 @@ use tiny_skia::{FillRule, Paint, Pixmap, Rect, Transform};
 
 pub struct Demo {
     state: Mutex<Value>,
+    shared: Mutex<Shared>,
 }
 
 impl Demo {
@@ -35,11 +40,12 @@ impl Demo {
             "shortcut": {"ask": false, "links": ["C:\\Users\\yamada\\Desktop\\PonStamp.lnk", "C:\\Users\\yamada\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\PonStamp.lnk"]},
             "update": {"state": "latest", "current": version, "checkedAt": "2026-10-27 09:30"},
             "notes": [],
+            "me": {"login": ME.1, "pc": ME.0, "role": Role::Developer.label(), "row": "r1", "managed": true, "canManage": true, "canView": true, "linked": true},
         });
         for a in &ACTIONS {
             state[a.key] = json!(a.default);
         }
-        Demo { state: Mutex::new(state) }
+        Demo { state: Mutex::new(state), shared: Mutex::new(Shared::new(version)) }
     }
 
     /// 初めて開いた PC（登録した印なし・ショートカットを尋ねる）。
@@ -50,31 +56,124 @@ impl Demo {
             s["presets"] = json!([]);
             s["shortcut"] = json!({"ask": true, "links": []});
             s["autostart"] = json!({"on": false, "can": true});
+            s["me"] = json!({"login": ME.1, "pc": ME.0, "role": Role::User.label(), "managed": false, "canManage": true, "canView": true, "linked": false});
         }
         d
     }
 }
 
-fn release(version: &str) -> Value {
-    let next = {
-        let mut p: Vec<u32> = version.split('.').map(|x| x.parse().unwrap_or(0)).collect();
-        if let Some(l) = p.last_mut() {
-            *l += 1;
+/// 場面で配られてくる新しい版。
+pub const NEXT: &str = "9.9.9";
+/// 作り物の自分（PC 名・ログイン名）。
+const ME: (&str, &str) = ("SOUMU-01", "sato");
+
+fn who_me() -> Who {
+    Who { login: ME.1.into(), pc: ME.0.into() }
+}
+
+/// 版 v の、真ん中の数を d だけ動かした版（2.3.0 の 1 つ前は 2.2.0）。
+fn step(v: &str, d: i64) -> String {
+    let p: Vec<i64> = v.split('.').map(|x| x.parse().unwrap_or(0)).collect();
+    format!("{}.{}.0", p[0], (p.get(1).unwrap_or(&0) + d).max(0))
+}
+
+/// 置き場にある物（版・権限の表・利用状況）の作り物。配る版は version の 1 つ前の版を前に配っていた形。
+struct Shared {
+    release: Value,
+    progress: Value,
+    table: Table,
+    fleet: Vec<Value>,
+}
+
+/// 作り物の PC: PC 名・ログイン名・区分・版（配る版からの差）・動いているか・最後に動いた（時間前）・起動の回数・時間・指示。
+type Pc = (&'static str, &'static str, Role, i64, bool, i64, i64, i64, &'static str);
+const PCS: [Pc; 14] = [
+    ("SOUMU-01", "sato", Role::Developer, 1, true, 0, 420, 980, ""),
+    ("SOUMU-02", "suzuki", Role::Maintainer, 0, true, 0, 301, 656, ""),
+    ("KEIRI-01", "tanaka", Role::User, -1, true, 0, 212, 486, ""),
+    ("KEIRI-02", "ito", Role::User, -1, true, 0, 180, 402, "update"),
+    ("EIGYO-01", "yamada", Role::User, -1, true, 0, 155, 290, ""),
+    ("EIGYO-02", "abe", Role::User, -1, false, 168, 12, 8, "ban"),
+    ("EIGYO-03", "ono", Role::User, 0, true, 0, 240, 510, ""),
+    ("EIGYO-04", "mori", Role::User, 0, false, 3, 133, 202, ""),
+    ("GENBA-01", "kato", Role::Operator, -2, false, 120, 40, 61, ""),
+    ("GENBA-02", "endo", Role::Operator, 0, true, 0, 190, 333, ""),
+    ("GENBA-03", "okada", Role::Operator, 0, false, 40, 51, 47, ""),
+    ("KAIGI-01", "imai", Role::User, 0, false, 70, 64, 74, ""),
+    ("KAIGI-02", "ueda", Role::User, 0, false, 96, 22, 19, ""),
+    ("HOSHU-01", "kudo", Role::Maintainer, 0, false, 26, 77, 80, ""),
+];
+
+fn ago(hours: i64) -> String {
+    (ps_core::fleet::now() - chrono::Duration::hours(hours)).format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+impl Shared {
+    fn new(version: &str) -> Shared {
+        let root = "\\\\fs01\\共有\\Releases";
+        let put = |v: String, days: i64, bytes: u64| json!({"version": v, "placedAt": ago(days * 24), "placedBy": "suzuki", "placedPc": "SOUMU-02", "source": format!("PonStamp-{v}-windows.zip"), "bytes": bytes, "inVersions": true});
+        let release = json!({
+            "reachable": true, "found": root, "adjusted": false, "folder": root, "checkedAt": now_text(),
+            "appFolder": format!("{root}\\PonStamp"), "versionsFolder": format!("{root}\\PonStamp\\versions"),
+            "names": {"app": "PonStamp", "versions": "versions", "appSet": false},
+            "distributed": {"version": version, "previous": step(version, -1), "entry": "PonStamp.exe", "setAt": ago(50), "setBy": "suzuki", "setPc": "SOUMU-02"},
+            "versions": [put(step(version, 1), 0, 9_437_184), put(version.into(), 2, 9_332_736), put(step(version, -1), 9, 9_227_468)],
+            "entry": {"exists": true, "path": format!("{root}\\PonStamp\\PonStamp.exe")},
+            "problems": [],
+        });
+        let fleet = PCS.iter().map(|&(pc, login, role, d, online, hours, sessions, h, order)| {
+            let who = Who { login: login.into(), pc: pc.into() };
+            let stamp = |reason: &str| json!({"by": "sato", "byPc": "SOUMU-01", "reason": reason, "at": ago(1)});
+            let order = match order {
+                "ban" => json!({"ban": stamp("PC の入れ替えのため")}),
+                "update" => json!({"update": stamp("")}),
+                _ => Value::Null,
+            };
+            json!({"key": fleet::key_of(&who), "pc": pc, "login": login, "role": if login == "kudo" { Role::User } else { role }.label(), "version": step(version, d), "online": online,
+                   "firstAt": ago(24 * 60), "lastAt": ago(hours), "sessions": sessions, "totalSec": h * 3600 + 700, "order": order})
+        });
+        let rows = PCS.iter().filter(|p| p.2 != Role::User).enumerate().map(|(i, p)| access::Row {
+            id: format!("r{}", i + 1),
+            rev: 1,
+            // 現場の PC は、だれが使っても同じ区分にする見本
+            login: if p.2 == Role::Operator { String::new() } else { p.1.into() },
+            pc: if p.2 == Role::Operator { p.0.into() } else { String::new() },
+            role: p.2,
+            on: p.1 != "kudo",
+            note: match p.1 {
+                "sato" => "最初の管理者",
+                "kudo" => "4 月から担当を外れる",
+                "kato" => "現場の共用 PC",
+                _ => "",
+            }
+            .into(),
+        });
+        Shared { release, progress: Value::Null, table: Table { rows: rows.collect() }, fleet: fleet.collect() }
+    }
+
+    fn access(&self, id: Option<String>) -> Value {
+        let mut me = self.table.grant(&who_me()).to_value();
+        (me["login"], me["pc"]) = (json!(ME.1), json!(ME.0));
+        json!({"rows": self.table.rows.iter().map(access::Row::to_value).collect::<Vec<_>>(), "me": me, "place": self.release["appFolder"], "id": id})
+    }
+}
+
+/// 作り物の使用の履歴（動いている PC の、今日と前の日の起動）。
+fn sessions(fleet: &[Value], latest: &str, key: Option<&str>, limit: usize) -> Value {
+    let mut items = vec![];
+    for day in 0..6i64 {
+        for (i, x) in fleet.iter().enumerate().filter(|(i, x)| (*i as i64 + day) % 3 != 2 && key.is_none_or(|k| x["key"] == k)) {
+            let live = day == 0 && x["online"] == true;
+            let start = (chrono::Local::now() - chrono::Duration::days(day)).format("%Y-%m-%d").to_string();
+            let from = (day == 2 && x["version"] == latest).then(|| step(latest, -1));
+            items.push(json!({"start": format!("{start}T{:02}:{:02}:00", 9 - i / 8, 59 - (i * 7) % 60), "end": format!("{start}T17:{:02}:00", 10 + i), "sec": 27_000 - 900 * i,
+                              "version": if day > 2 { json!(step(latest, -1)) } else { x["version"].clone() }, "from": from, "live": live,
+                              "key": x["key"], "pc": x["pc"], "login": x["login"], "role": x["role"]}));
         }
-        p.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
-    };
-    json!({
-        "reachable": true, "found": "\\\\fs01\\共有\\Releases", "adjusted": false,
-        "appFolder": "\\\\fs01\\共有\\Releases\\PonStamp", "versionsFolder": "\\\\fs01\\共有\\Releases\\PonStamp\\versions",
-        "names": {"app": "PonStamp", "versions": "versions", "appSet": false},
-        "distributed": {"version": version, "entry": "PonStamp.exe"},
-        "versions": [
-            {"version": next, "placedAt": "2026-10-27T10:12:00", "placedBy": "sato", "placedPc": "PC-0123", "bytes": 9437184, "inVersions": true},
-            {"version": version, "placedAt": "2026-10-20T16:40:00", "placedBy": "sato", "placedPc": "PC-0123", "bytes": 9332736, "inVersions": true},
-        ],
-        "entry": {"exists": true, "path": "\\\\fs01\\共有\\Releases\\PonStamp\\PonStamp.exe"},
-        "problems": [],
-    })
+    }
+    let more = items.len() > limit;
+    items.truncate(limit);
+    json!({"items": items, "more": more, "historyDays": fleet::KEEP_DAYS})
 }
 
 impl Backend for Demo {
@@ -140,19 +239,104 @@ impl Backend for Demo {
     fn shortcut_decline(&self) -> Res<()> {
         Ok(())
     }
-    fn release_view(&self) -> Res<Value> {
-        let v = self.state.lock().unwrap()["info"]["version"].as_str().unwrap_or("1.0.0").to_string();
-        Ok(release(&v))
+    fn release_view(&self, _cached: bool) -> Res<Value> {
+        Ok(self.shared.lock().unwrap().release.clone())
+    }
+    fn release_progress(&self) -> Value {
+        self.shared.lock().unwrap().progress.clone()
     }
     fn release_place(&self, _name: &str, _zip: Vec<u8>) -> Res<Value> {
         Ok(json!({"version": "9.9.9"}))
     }
     fn release_distribute(&self, version: &str) -> Res<Value> {
+        let r = &mut self.shared.lock().unwrap().release;
+        let old = r["distributed"]["version"].clone();
+        r["distributed"] =
+            json!({"version": version, "previous": old, "setAt": now_text(), "setBy": ME.1, "setPc": ME.0, "entry": "PonStamp.exe"});
         Ok(json!({"version": version, "notes": []}))
     }
     fn release_remove(&self, version: &str) -> Res<Value> {
+        if let Some(list) = self.shared.lock().unwrap().release["versions"].as_array_mut() {
+            list.retain(|v| v["version"] != json!(version));
+        }
         Ok(json!({"version": version}))
     }
+    fn release_recommend(&self, _version: &str, on: bool) -> Res<Value> {
+        let r = &mut self.shared.lock().unwrap().release;
+        r["distributed"]["recommended"] = if on { json!({"setAt": now_text(), "setBy": ME.1, "setPc": ME.0}) } else { Value::Null };
+        Ok(r["distributed"].clone())
+    }
+    fn place_plan(&self, to: &str, copy: bool) -> Res<Value> {
+        if to.is_empty() {
+            return Err("新しい置き場は、ドライブ名か \\\\ から始まる場所で書いてください".into());
+        }
+        Ok(json!({"mode": if copy { "copy" } else { "empty" }, "app": format!("{to}\\PonStamp"), "files": 41, "bytes": 28_311_552}))
+    }
+    fn place_move(&self, _to: &str, _copy: bool) -> Res<Value> {
+        Ok(json!([]))
+    }
+    fn access_view(&self) -> Res<Value> {
+        let s = self.shared.lock().unwrap();
+        Ok(s.access(None))
+    }
+    fn access_change(&self, row: Value, remove: bool) -> Res<Value> {
+        let mut s = self.shared.lock().unwrap();
+        let (id, new) = (row["id"].as_str().unwrap_or("").to_string(), access::Row::from_value(&row));
+        match (remove, id.is_empty()) {
+            (true, _) => s.table.rows.retain(|r| r.id != id),
+            (_, true) => s.table.rows.extend(new.map(|r| access::Row { id: "new".into(), ..r })),
+            _ => s.table.rows.iter_mut().filter(|r| r.id == id).zip(new).for_each(|(r, n)| *r = n),
+        }
+        Ok(s.access(Some(id)))
+    }
+    fn fleet_view(&self) -> Res<Value> {
+        let s = self.shared.lock().unwrap();
+        let latest = &s.release["distributed"]["version"];
+        let mut items = s.fleet.clone();
+        for x in &mut items {
+            let dev = x["role"] == Role::Developer.label();
+            x["counted"] = json!(!dev);
+            x["outdated"] = json!(!dev && x["version"] != *latest);
+        }
+        let me = s.table.grant(&who_me()).to_value();
+        Ok(
+            json!({"items": items, "latest": latest, "distributed": true, "me": me, "key": fleet::key_of(&who_me()), "place": s.release["appFolder"]}),
+        )
+    }
+    fn fleet_sessions(&self, key: Option<&str>, limit: usize) -> Res<Value> {
+        let s = self.shared.lock().unwrap();
+        let latest = s.release["distributed"]["version"].as_str().unwrap_or("");
+        Ok(sessions(&s.fleet, latest, key, limit))
+    }
+    fn fleet_order(&self, order: Order, keys: &[String], reason: &str) -> Res<Value> {
+        let mut s = self.shared.lock().unwrap();
+        for x in s.fleet.iter_mut().filter(|x| keys.iter().any(|k| x["key"] == json!(k))) {
+            let stamp = json!({"by": ME.1, "byPc": ME.0, "reason": reason, "at": now_text()});
+            match order {
+                Order::Ban => x["order"]["ban"] = stamp,
+                Order::Update(_) => x["order"]["update"] = stamp,
+                Order::Allow => x["order"]["ban"] = Value::Null,
+                Order::Cancel => x["order"]["update"] = Value::Null,
+            }
+        }
+        Ok(json!({"done": keys, "skipped": []}))
+    }
+    fn fleet_forget(&self, key: &str) -> Res<()> {
+        self.shared.lock().unwrap().fleet.retain(|x| x["key"] != json!(key));
+        Ok(())
+    }
+    fn fleet_keep(&self, _days: i64) -> Res<usize> {
+        Ok(12)
+    }
+    fn order_recheck(&self) -> Res<()> {
+        Ok(())
+    }
+    fn order_delay(&self) -> Res<Value> {
+        let mut s = self.state.lock().unwrap();
+        s["me"]["update"]["delayed"] = json!(true);
+        Ok(s["me"].clone())
+    }
+    fn quit(&self) {}
     fn notify(&self, _text: &str) {}
 }
 

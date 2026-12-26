@@ -25,9 +25,21 @@ pub mod pal {
     // 道具の色（画面キャプチャ。電子印は朱）と薄い地
     pub const CAPTURE: u32 = 0x0f6f78;
     pub const CAPTURE_SOFT: u32 = 0xe3f1f2;
-    pub const FOCUS: u32 = 0x2f6feb;
-    // うまくいっている印（緑）
-    pub const GOOD: u32 = 0x1a7f4b;
+    pub const FOCUS: u32 = 0x245fcf;
+    pub const FOCUS_SOFT: u32 = 0xe8f0fe;
+    // うまくいっている印（緑）と、手を入れる所（琥珀）
+    pub const GOOD: u32 = 0x166e40;
+    pub const GOOD_SOFT: u32 = 0xe3f4ea;
+    pub const WARN: u32 = 0x8a5a00;
+    pub const WARN_LINE: u32 = 0xe6b450;
+    pub const WARN_SOFT: u32 = 0xfff6e2;
+    // 権限区分の札（字・地。上の区分ほど目に付く色）
+    pub const DEVELOPER: (u32, u32) = (0x5b3fb0, 0xefe8ff);
+    pub const MAINTAINER: (u32, u32) = (0x1f6b60, 0xe2f2ef);
+    pub const USER: (u32, u32) = (0x44576a, 0xeef1f5);
+    pub const OPERATOR: (u32, u32) = (0x6d4f3d, 0xf3ebe4);
+    // 手を入れる所を知らせる小さい札（未配布・要更新の数。区分の札とは色を分ける）
+    pub const NOTICE: (u32, u32) = (WARN, 0xfdf0d5);
     // 塗った地の上の字・つまみの玉
     pub const ON_FILL: u32 = 0xffffff;
     // 右下の知らせ（地・失敗の地・ボタンの線）
@@ -119,4 +131,50 @@ fn zoom() -> u32 {
 /// px の短い書き方（画面のコードで `u(8.)`）。画面の倍率をかける。
 pub fn u(v: f32) -> Pixels {
     px(v * zoom() as f32 / 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pal::*;
+
+    /// 字と地の濃さの差（WCAG のコントラスト比）。
+    fn contrast(a: u32, b: u32) -> f64 {
+        let light = |c: u32| {
+            let one = |shift: u32| {
+                let v = f64::from((c >> shift) & 0xff) / 255.0;
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * one(16) + 0.7152 * one(8) + 0.0722 * one(0)
+        };
+        let (x, y) = (light(a), light(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// 小さい字を載せる地では、4.5 以上（CLAUDE.md の減点「読みにくい字」）。
+    #[test]
+    fn small_text_is_readable_on_its_ground() {
+        let pairs = [
+            (MUTED, PANEL),
+            (MUTED, CHIP),
+            (FOCUS, FOCUS_SOFT),
+            (GOOD, GOOD_SOFT),
+            (ON_FILL, GOOD),
+            (WARN, WARN_SOFT),
+            (ACCENT, ACCENT_SOFT),
+            (ON_FILL, ACCENT),
+            DEVELOPER,
+            MAINTAINER,
+            USER,
+            OPERATOR,
+            NOTICE,
+        ];
+        for (text, ground) in pairs {
+            let c = contrast(text, ground);
+            assert!(c >= 4.5, "{text:06x} on {ground:06x} = {c:.2}");
+        }
+    }
 }

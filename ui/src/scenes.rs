@@ -1,5 +1,6 @@
 //! 撮る場面（撮影の道具・試験・自己診断が、画面をその状態にする）。
 
+use crate::admin::Tab;
 use crate::card::Card;
 use crate::overlay::Overlay;
 use crate::shell::{Dialog, MainView, Page};
@@ -8,6 +9,7 @@ use gpui::{AnyView, App, AppContext, Context, Entity, Window};
 use ps_core::shot::mark::COLORS;
 use ps_core::shot::{Shape, Tool};
 use ps_core::stamp::Kind;
+use serde_json::json;
 use std::sync::Arc;
 
 /// 場面の名前（撮る順）。
@@ -28,7 +30,21 @@ pub const NAMES: &[&str] = &[
     "name",
     "check",
     "settings",
-    "distribution",
+    "admin-release",
+    "admin-place",
+    "admin-busy",
+    "admin-fleet",
+    "admin-ban",
+    "admin-update",
+    "admin-history",
+    "admin-access",
+    "admin-access-edit",
+    "admin-access-new",
+    "admin-first",
+    "ordered",
+    "banned",
+    "urged",
+    "me",
     "history",
     "large",
     "dark-paper",
@@ -37,6 +53,7 @@ pub const NAMES: &[&str] = &[
     "snipkey-on",
     "large-home",
     "large-capture",
+    "large-admin",
 ];
 
 /// 窓とは別に出す物の場面（撮る所を選ぶ幕・引いている途中・撮り終えた知らせの札）。
@@ -91,8 +108,45 @@ pub fn separate(name: &str, window: &mut Window, cx: &mut App) -> Entity<gpui_co
     cx.new(|cx| gpui_component::Root::new(view, window, cx))
 }
 
+/// 管理の画面の場面（置き場の答えが届いてから、開く物を開く）。
+fn admin(name: &'static str, large: bool, me: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
+    if large {
+        me.set_zoom(125, window, cx);
+    }
+    let tab = match name {
+        "release" | "place" | "busy" | "first" => Tab::Release,
+        n if n.starts_with("access") => Tab::Access,
+        _ => Tab::Fleet,
+    };
+    if name == "first" {
+        let mut free = ps_core::access::Grant::free().to_value();
+        for k in ["login", "pc", "key", "linked"] {
+            free[k] = me.st["me"][k].clone();
+        }
+        me.set_me(free, cx);
+    }
+    me.open_admin(Some(tab), window, cx);
+    let view = me.admin.clone();
+    cx.spawn_in(window, async move |_, cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+        view.update_in(cx, |v, window, cx| match name {
+            "place" => v.scene_move(window, cx),
+            "busy" => v.scene_busy(cx),
+            "ban" => v.scene_ask(false, window, cx),
+            "update" => v.scene_ask(true, window, cx),
+            "history" => v.scene_history(cx),
+            "access-edit" => v.scene_edit(Some(1), window, cx),
+            "access-new" => v.scene_edit(None, window, cx),
+            "first" => v.scene_unmanaged(cx),
+            _ => {}
+        })
+        .ok();
+    })
+    .detach();
+}
+
 /// 場面にする（前の場面の状態は持ち越さない。場面ごとに新しい窓で撮る）。
-pub fn run(name: &str, window: &mut Window, cx: &mut App) {
+pub fn run(name: &'static str, window: &mut Window, cx: &mut App) {
     crate::on_main(cx, |me, cx| {
         // 電子印の場面は電子印の画面で撮る
         me.page = match name {
@@ -100,6 +154,9 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) {
             n if n.contains("capture") => Page::Capture,
             _ => Page::Stamp,
         };
+        if let Some(n) = name.strip_prefix("admin-").or(name.strip_prefix("large-admin").map(|_| "fleet")) {
+            return admin(n, name.starts_with("large"), me, window, cx);
+        }
         match name {
             "home-shots" => {
                 annotated(me, cx);
@@ -151,10 +208,27 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) {
             "name" => me.open_name_dialog(None, window, cx),
             "check" => me.open_dialog(Dialog::Check, window, cx),
             "settings" => me.open_dialog(Dialog::Settings, window, cx),
-            "distribution" => {
-                me.open_dialog(Dialog::Settings, window, cx);
-                me.dist_open = true;
-                me.load_release(cx);
+            "ordered" => {
+                me.st["update"] = json!({"state": "ready", "ready": demo::NEXT, "distributed": {"version": demo::NEXT}});
+                let order = json!({"version": demo::NEXT, "by": "suzuki", "byPc": "SOUMU-02", "at": "2026-12-01T10:20:00", "reason": "日付印の不具合を直しました", "left": 278, "delayed": false});
+                let mut me_ = me.st["me"].clone();
+                (me_["role"], me_["canManage"], me_["update"]) = (json!("一般ユーザー"), json!(false), order);
+                me.set_me(me_, cx);
+                me.page = Page::Home;
+            }
+            "banned" => {
+                let mut me_ = me.st["me"].clone();
+                (me_["role"], me_["canManage"]) = (json!("一般ユーザー"), json!(false));
+                me_["ban"] = json!({"by": "suzuki", "byPc": "SOUMU-02", "at": "2026-12-01T10:20:00", "reason": "PC の入れ替えのため"});
+                me.set_me(me_, cx);
+            }
+            "urged" => {
+                me.st["update"] = json!({"state": "ready", "ready": demo::NEXT, "distributed": {"version": demo::NEXT, "recommended": {"setBy": "suzuki"}}});
+                me.page = Page::Home;
+            }
+            "me" => {
+                me.me_open = true;
+                me.page = Page::Home;
             }
             "history" => me.open_dialog(Dialog::History, window, cx),
             "large" => me.set_zoom(125, window, cx),
