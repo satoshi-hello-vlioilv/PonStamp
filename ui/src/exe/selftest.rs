@@ -6,7 +6,7 @@
 //! 保存した PNG の解像度は、書き終えたあとにここで読んで確かめる。結果の形
 //! （`cargo tools selftest`・`verify` が読む）: { ok, results: [{name, ok, info}], saved: […], shell: {…} }
 
-use crate::{locate::log, Ctx};
+use crate::{locate::log, winctl, Ctx};
 use gpui::{App, AsyncApp};
 use ps_core::install;
 use ps_core::stamp::{export_png, Kind, Settings};
@@ -254,7 +254,50 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
         cx.update(|cx| crate::snap::press_card(CardAct::Discard, cx));
         wait_for(cx, || made() == first).await;
         set(cx, was["autoSave"] == "on", was["captureName"].as_str().unwrap_or("").into());
-        // 5f. 管理の画面: 3 つの面を順に描き、置き場に届くなら、画面と同じ口で中身を読める
+        // 5f. 手前に留める: 札から留めると窓が 1 つ増え、並びから消しても残り、閉じると減る
+        let windows = |cx: &mut AsyncApp| cx.update(|cx| cx.windows().len());
+        crate::snap::begin(Take::Full, 0, false);
+        wait_shots(cx, 4).await;
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+        let before = windows(cx);
+        let pinned = cx.update(|cx| crate::snap::press_card(CardAct::Pin, cx));
+        cx.background_executor().timer(Duration::from_millis(500)).await;
+        let shown = cx.update(|cx| ps_ui::pin::all(cx).len());
+        let resized =
+            cx.update(|cx| ps_ui::pin::all(cx).first().is_some_and(|w| w.update(cx, |p, window, cx| p.step(false, window, cx)).is_ok()));
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+        let topmost = cx
+            .update(|cx| ps_ui::pin::all(cx).first().is_some_and(|w| w.update(cx, |_, window, _| winctl::on_top(window)).unwrap_or(false)));
+        cx.update(|cx| {
+            for w in ps_ui::pin::all(cx) {
+                let _ = w.update(cx, |p, window, cx| p.act(ps_ui::pin::PinAct::Close, window, cx));
+            }
+        });
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+        let left = cx.update(|cx| ps_ui::pin::all(cx).len());
+        run.check(
+            "撮った画像を手前に留め、大きさを変え、閉じられる",
+            pinned && shown == 1 && resized && topmost && left == 0,
+            format!("札 {pinned}・窓 {before}・留めた {shown}・大きさ {resized}・手前 {topmost}・閉じた後 {left}"),
+        );
+        // 5g. 画像の字: 読めるか、読めないなら「わけ」を言う（読み取りの言語は、入っていない PC がある。精度は examples/ocr で測る）
+        let b = backend.clone();
+        let text = cx
+            .background_executor()
+            .spawn(async move {
+                let screen = ps_ui::demo::screen(1600, 1000, 1.25);
+                b.read_text(&screen.cut(screen.windows[0]))
+            })
+            .await;
+        run.check(
+            "画像の字を読める（読めないなら、わけを言う）",
+            match &text {
+                Ok(words) => cfg!(windows) && !words.is_empty(),
+                Err(e) => !e.is_empty(),
+            },
+            text.map_or_else(|e| e, |w| format!("{} 語", w.len())),
+        );
+        // 5h. 管理の画面: 3 つの面を順に描き、置き場に届くなら、画面と同じ口で中身を読める
         for tab in [Tab::Release, Tab::Fleet, Tab::Access] {
             cx.update(|cx| {
                 let main = cx.windows().into_iter().next();

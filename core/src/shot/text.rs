@@ -33,6 +33,17 @@ impl Span {
     pub fn part(&self, i: usize, n: usize) -> Area {
         self.at[i..i + n].iter().copied().reduce(join).unwrap_or(self.area)
     }
+
+    /// i 番目から n 字を隠すための場所。語の途中で切れる側は、字の場所が見積もりなので、字の高さの半分だけ広く取る
+    /// （隣の字まで隠れるより、隠し漏れる方が困る）。
+    pub fn cover(&self, i: usize, n: usize) -> Area {
+        let (a, end) = (self.part(i, n), i + n);
+        let cut = |k: usize| k > 0 && k < self.at.len() && self.at[k - 1].x + self.at[k - 1].w == self.at[k].x;
+        let more = |k: usize| if cut(k) { a.h / 2 } else { 0 };
+        let left = (a.x - more(i)).max(self.area.x);
+        let right = (a.x + a.w + more(end)).min(self.area.x + self.area.w);
+        Area { x: left, w: right - left, ..a }
+    }
 }
 
 /// 語の中の字ごとの場所（語の幅を、字の幅の比〈日本語 2・英数字 1〉で分ける）。
@@ -116,6 +127,7 @@ pub fn spans(words: Vec<Word>) -> Vec<Vec<Span>> {
                     _ => out.push(Span { at: letters(&w), text: w.text, area: w.area }),
                 }
             }
+            out.iter_mut().for_each(|s| super::tidy::tidy(&mut s.text, &mut s.at));
             out
         })
         .collect()

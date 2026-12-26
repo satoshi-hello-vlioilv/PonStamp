@@ -5,8 +5,10 @@
 
 use gpui::{App, Context, Global, Task};
 pub use ps_core::fleet::Order;
+use ps_core::shot::text::Word;
 use serde_json::{Map, Value};
 use std::sync::Arc;
+use tiny_skia::Pixmap;
 
 pub type Res<T> = Result<T, String>;
 
@@ -68,6 +70,8 @@ pub trait Backend: Send + Sync + 'static {
     fn next_name(&self) -> Res<String>;
     /// 画像をクリップボードへ。→ 窓が置いたなら、その中身の番号（None なら画面が自分の仕組みで置く）
     fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<Option<u32>>;
+    /// 画像に写っている字を読む（この PC の中だけで。Windows に入っている読み取り）。
+    fn read_text(&self, image: &Pixmap) -> Res<Vec<Word>>;
     /// 撮ったときに自動で置いた物を片付ける: クリップボード（copied の番号のままなら空にする。ほかの物をコピーしていれば触らない）と、
     /// 自動で保存したファイル。
     fn discard(&self, copied: Option<u32>, file: Option<&str>) -> Res<()>;
@@ -117,6 +121,8 @@ pub trait Backend: Send + Sync + 'static {
     fn order_recheck(&self) -> Res<()>;
     /// 更新の指示を 1 回だけ 5 分延ばす → いまの自分の様子。
     fn order_delay(&self) -> Res<Value>;
+    /// 窓を前に出す（手前に留めた画像の「書き込む」）。
+    fn show(&self);
     /// アプリを終える。
     fn quit(&self);
     /// 画面の右下に小さな知らせを出す（窓が隠れていても見える）。

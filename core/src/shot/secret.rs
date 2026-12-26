@@ -54,7 +54,8 @@ fn plain(c: char) -> char {
 }
 
 /// 続けて読めるまとまりの中の、隠した方がよさそうな所。
-pub fn find(rows: &[Vec<Span>]) -> Vec<Found> {
+/// wide: 画像の幅。右の縁で切れたまとまりは、途中までの番号・メールも拾う（書き写せる所まで写っているため）。
+pub fn find(rows: &[Vec<Span>], wide: i32) -> Vec<Found> {
     let mut out = vec![];
     for row in rows {
         for (i, s) in row.iter().enumerate() {
@@ -62,6 +63,9 @@ pub fn find(rows: &[Vec<Span>]) -> Vec<Found> {
             let mut hits = mails(&c);
             hits.extend(numbers(&c));
             hits.extend(after_head(&c));
+            if s.area.x + s.area.w + s.area.h >= wide {
+                hits.extend(cut_off(&c));
+            }
             // 見出しだけのまとまり（表の「パスワード」の右のセル）は、右隣を隠す
             if hits.is_empty() && HEADS.iter().any(|h| head_text(&h.chars().map(plain).collect::<Vec<_>>()) == head_text(&c)) {
                 if let Some(next) = row.get(i + 1) {
@@ -81,7 +85,7 @@ pub fn find(rows: &[Vec<Span>]) -> Vec<Found> {
             out.extend(kept.into_iter().map(|(a, b, kind)| Found {
                 kind,
                 text: s.text.chars().skip(a).take(b - a).collect(),
-                area: s.part(a, b - a),
+                area: s.cover(a, b - a),
             }));
         }
     }
@@ -118,6 +122,23 @@ fn mails(c: &[char]) -> Vec<Hit> {
         }
     }
     out
+}
+
+/// 右の縁で切れた、途中までの電話番号・メール（まとまりの終わりまで続く物だけ）。
+fn cut_off(c: &[char]) -> Option<Hit> {
+    let n = c.len();
+    let mail = c.iter().rposition(|x| *x == '@').and_then(|at| {
+        let user = c[..at].iter().rev().take_while(|x| x.is_ascii_alphanumeric() || "._%+-".contains(**x)).count();
+        let host = c[at + 1..].iter().all(|x| x.is_ascii_alphanumeric() || ".-".contains(*x));
+        (user > 0 && host).then_some((Kind::Mail, at - user, n))
+    });
+    mail.or_else(|| {
+        let tail = c.iter().rev().take_while(|x| x.is_ascii_digit() || "-()".contains(**x)).count();
+        let t = &c[n - tail..];
+        let digits: Vec<char> = t.iter().copied().filter(char::is_ascii_digit).collect();
+        let phone = (5..10).contains(&digits.len()) && digits[0] == '0' && digits[1] != '0' && t.contains(&'-');
+        phone.then_some((Kind::Phone, n - tail, n))
+    })
 }
 
 /// 数字の並び（間に「-」「(」「)」空白・「.」のどれか 1 つまで）を拾い、桁の数と形で見分ける。
@@ -247,7 +268,7 @@ mod tests {
         ("TEL 03-1234-5678 / FAX 03-1234-5679", &["03-1234-5678", "03-1234-5679"]),
         ("携帯：０９０－１２３４－５６７８", &["０９０－１２３４－５６７８"]),
         ("電話(06)1234-5678", &["(06)1234-5678"]),
-        ("0120ー123ー456", &["0120ー123ー456"]),
+        ("0120ー123ー456", &["0120-123-456"]),
         ("+81 90-1234-5678", &["+81 90-1234-5678"]),
         ("09012345678", &["09012345678"]),
         ("〒100-0001 東京都千代田区", &["100-0001"]),
@@ -296,7 +317,7 @@ mod tests {
             words.push(Word { text: w.into(), area: Area { x, y: 0, w: n, h: 20 } });
             x += n + 8;
         }
-        find(&spans(words))
+        find(&spans(words), i32::MAX)
     }
 
     /// 評価関数: 見落とし 0・見つけ過ぎ 0（お手本の中で）。
@@ -326,11 +347,31 @@ mod tests {
         assert!(a.x >= 36 && a.x <= 40 && (a.w - 120).abs() <= 2, "{a:?}");
     }
 
+    /// 語の途中で切れるときは広めに隠す（「TEL:」と続けて 1 語に読まれた番号など。字の幅の見積もりがずれても漏らさない）。
+    #[test]
+    fn a_cut_inside_a_word_hides_a_little_more() {
+        let w = Word { text: "TEL:03-1234-5678".into(), area: Area { x: 0, y: 0, w: 160, h: 20 } };
+        let a = find(&spans(vec![w]), 9999)[0].area;
+        assert_eq!((a.x, a.x + a.w), (30, 160));
+    }
+
+    /// 画像の右の縁で切れた番号・メールも隠す。縁でなければ、途中までの形は拾わない。
+    #[test]
+    fn a_number_cut_by_the_edge_is_hidden() {
+        for (text, want) in [("佐藤 090-1234-56", "090-1234-56"), ("連絡先 s.sato@exam", "s.sato@exam")] {
+            let words =
+                text.split(' ').enumerate().map(|(i, t)| Word { text: t.into(), area: Area { x: i as i32 * 70, y: 0, w: 60, h: 20 } });
+            let rows = spans(words.collect());
+            assert_eq!(find(&rows, 135).iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), [want]);
+            assert!(find(&rows, 500).is_empty());
+        }
+    }
+
     /// 表: 見出しのセルの右隣を隠す。
     #[test]
     fn the_cell_beside_a_heading_is_hidden() {
         let w = |x: i32, w: i32, t: &str| Word { text: t.into(), area: Area { x, y: 0, w, h: 20 } };
-        let f = find(&spans(vec![w(0, 100, "パスワード"), w(200, 80, "abcd1234")]));
+        let f = find(&spans(vec![w(0, 100, "パスワード"), w(200, 80, "abcd1234")]), 9999);
         assert_eq!(f.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["abcd1234"]);
     }
 }

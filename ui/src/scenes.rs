@@ -3,11 +3,13 @@
 use crate::admin::Tab;
 use crate::card::{Card, CardAct};
 use crate::overlay::Overlay;
+use crate::reading::Read;
 use crate::shell::{Dialog, MainView, Page};
 use crate::{demo, imaging};
 use gpui::{AnyView, App, AppContext, Context, Entity, Window};
 use ps_core::shot::mark::COLORS;
-use ps_core::shot::{Shape, Tool};
+use ps_core::shot::sheet::{Lay, Sheet};
+use ps_core::shot::{Area, Shape, Tool};
 use ps_core::stamp::Kind;
 use serde_json::json;
 use std::sync::Arc;
@@ -22,6 +24,23 @@ pub const NAMES: &[&str] = &[
     "large-capture-many",
     "large-capture-removed",
     "large-capture-saved",
+    "capture-read",
+    "capture-read-drag",
+    "capture-read-copied",
+    "capture-hide",
+    "capture-hide-off",
+    "capture-hide-done",
+    "capture-hide-failed",
+    "capture-found",
+    "capture-merge",
+    "capture-merge-across",
+    "capture-merge-grid",
+    "capture-merge-many",
+    "capture-merge-none",
+    "capture-merge-done",
+    "large-capture-merge",
+    "large-capture-read",
+    "large-capture-hide",
     "settings-auto",
     "large-settings",
     "capture-empty",
@@ -68,7 +87,26 @@ pub const NAMES: &[&str] = &[
 ];
 
 /// 窓とは別に出す物の場面（撮る所を選ぶ幕・引いている途中・撮り終えた知らせの札）。
-pub const SEPARATE: &[&str] = &["overlay", "overlay-drag", "card", "card-auto", "card-gone", "card-auto-gone"];
+pub const SEPARATE: &[&str] = &["overlay", "overlay-drag", "card", "card-auto", "card-gone", "card-auto-gone", "pin", "pin-small"];
+
+/// 決まった大きさの窓で撮る場面の、窓の大きさ（無ければ、撮る大きさのまま）。
+pub fn fixed(name: &str) -> Option<(f32, f32)> {
+    match name {
+        n if n.starts_with("card") => Some(crate::card::CARD),
+        n if n.starts_with("pin") => Some(pinned(n).1),
+        _ => None,
+    }
+}
+
+/// 手前に留める見本（会話の窓。pin-small は、その 1 行だけ）と、その窓の大きさ。
+fn pinned(name: &str) -> (Arc<tiny_skia::Pixmap>, (f32, f32)) {
+    let s = demo::screen(1600, 1000, SCALE);
+    let a = s.windows[1];
+    let a = if name == "pin-small" { Area { h: 44, w: 260, ..a } } else { a };
+    let image = Arc::new(s.cut(a));
+    let size = crate::pin::size_at(&image, 1.0, SCALE);
+    (image, size)
+}
 
 /// 撮るときの表示倍率（利用者の PC と同じ 125%）。
 pub const SCALE: f32 = 1.25;
@@ -86,6 +124,32 @@ fn take_two(me: &mut MainView, aloud: bool, cx: &mut Context<MainView>) {
     for a in screen.windows.iter().take(2) {
         me.take_shot(screen.cut(*a), k, aloud, cx);
     }
+}
+
+/// 手順の画像を撮り、まとめ始める（many: 並べきれないほど撮って、2 枚を外す）。
+fn merging(name: &str, me: &mut MainView, cx: &mut Context<MainView>) {
+    let (k, many) = (SCALE, name.ends_with("many"));
+    let screen = demo::screen(1600, 1000, k);
+    let w = screen.windows[1];
+    let steps = [Area { h: 300, w: 700, ..w }, screen.windows[0], Area { y: w.y + 90, h: 260, w: 520, ..w }];
+    for a in steps.into_iter().cycle().take(if many { 7 } else { 3 }) {
+        me.take_shot(screen.cut(a), k, false, cx);
+    }
+    me.capture.update(cx, |v, cx| {
+        v.merge_start(cx);
+        let ids: Vec<u64> = v.shots.iter().map(|s| s.id).collect();
+        let off = if name.ends_with("none") { 3 } else { usize::from(many) * 2 };
+        ids[..off].iter().for_each(|id| v.merge_toggle(*id, cx));
+        let lay = match name {
+            n if n.ends_with("across") => Lay::Across,
+            n if n.ends_with("grid") || many => Lay::Grid,
+            _ => Lay::Down,
+        };
+        v.merge_set(Sheet { lay, numbers: true }, cx);
+        if name.ends_with("done") {
+            v.merge_done(cx);
+        }
+    });
 }
 
 /// いま開いている 1 枚に、いろいろ書き込む。
@@ -134,7 +198,9 @@ pub fn separate(name: &str, window: &mut Window, cx: &mut App) -> Entity<gpui_co
     let k = SCALE;
     let vs = window.viewport_size();
     let screen = demo::screen((f32::from(vs.width) * k) as u32, (f32::from(vs.height) * k) as u32, k);
-    let view: AnyView = if name.starts_with("card") {
+    let view: AnyView = if name.starts_with("pin") {
+        cx.new(|cx| crate::pin::Pin::new(pinned(name).0, 1.0, k, |_, _| {}, cx)).into()
+    } else if name.starts_with("card") {
         let screen = demo::screen(1600, 1000, k);
         let a = screen.windows[1];
         let thumb = imaging::shot_thumb(&screen.image, a, 260.0, 160.0);
@@ -214,6 +280,12 @@ pub fn run(name: &'static str, window: &mut Window, cx: &mut App) {
                 me.page = Page::Home;
             }
             "capture-many" => several(me, cx),
+            n if n.contains("-merge") => {
+                if n.starts_with("large") {
+                    me.set_zoom(125, window, cx);
+                }
+                merging(n, me, cx);
+            }
             "large-capture-many" => {
                 me.set_zoom(125, window, cx);
                 several(me, cx);
@@ -252,6 +324,54 @@ pub fn run(name: &'static str, window: &mut Window, cx: &mut App) {
                     _ => Tool::Stamp,
                 };
                 me.capture.update(cx, |v, cx| v.pick_tool(tool, cx));
+            }
+            // 書き込みの無い表（字を読む）と、電話番号・メールのあるチャット（隠す候補）
+            "capture-read" | "capture-read-drag" | "capture-read-copied" | "large-capture-read" => {
+                if name.starts_with("large") {
+                    me.set_zoom(125, window, cx);
+                }
+                take_two(me, false, cx);
+                me.capture.update(cx, |v, cx| {
+                    v.pick_tool(Tool::Read, cx);
+                    v.sync_reading(cx);
+                    if name == "capture-read-drag" {
+                        v.lasso_from((8.0, 60.0), cx);
+                        v.lasso_to((560.0, 215.0), cx);
+                    }
+                });
+                if name == "capture-read-copied" {
+                    me.say(crate::shell::copied_text(38), false, cx);
+                }
+            }
+            "capture-hide" | "capture-hide-off" | "capture-hide-done" | "capture-hide-failed" | "capture-found" | "large-capture-hide" => {
+                if name.starts_with("large") {
+                    me.set_zoom(125, window, cx);
+                }
+                take_two(me, false, cx);
+                me.capture.update(cx, |v, cx| {
+                    v.open(1, cx);
+                    if name != "capture-found" {
+                        v.pick_tool(Tool::Mosaic, cx);
+                    }
+                    v.sync_reading(cx);
+                });
+                // 読み終えてから: 1 つ外した・隠した・読めなかった
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
+                    let act = |me: &mut MainView, cx: &mut Context<MainView>| {
+                        me.capture.update(cx, |v, cx| match name {
+                            "capture-hide-off" => v.switch_found(0, cx),
+                            "capture-hide-done" => v.hide_found(cx),
+                            "capture-hide-failed" => {
+                                v.shots[1].text = Read::Failed(String::new());
+                                cx.notify();
+                            }
+                            _ => {}
+                        })
+                    };
+                    this.update(cx, act).ok();
+                })
+                .detach();
             }
             "large-many" => {
                 me.set_zoom(125, window, cx);

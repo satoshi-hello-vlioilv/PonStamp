@@ -68,6 +68,16 @@ pub fn btn_primary_small(id: impl Into<ElementId>, label: impl IntoElement) -> S
     small(btn_primary(id, label))
 }
 
+/// アプリが見つけた物を扱う小さいボタン（青地。画像の上の青い枠・道具の青い数と同じ色でつなぐ。朱の主のボタンと競わせない）。
+pub fn btn_found_small(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    small(btn_base(id, label))
+        .bg(rgb(pal::FOCUS))
+        .border_color(rgb(pal::FOCUS))
+        .text_color(rgb(pal::ON_FILL))
+        .font_weight(FontWeight::BOLD)
+        .hover(|s| s.opacity(0.9))
+}
+
 /// 目立たない小さいボタン（枠なし）。
 pub fn btn_quiet(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     // hover は 1 つの部品に 1 回しか付けられない（2 回目は GPUI が panic する）ので、btn_small を土台にせず btn_base から作る

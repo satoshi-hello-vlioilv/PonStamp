@@ -27,6 +27,17 @@ pub fn let_front() {
     }
 }
 
+/// いつも手前に出る窓になっているか（自己診断。ほかの OS では確かめない）。
+pub fn on_top(window: &Window) -> bool {
+    #[cfg(windows)]
+    return imp::on_top(window);
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        true
+    }
+}
+
 /// 窓を隠す。
 pub fn hide(window: &mut Window) {
     #[cfg(windows)]
@@ -45,7 +56,8 @@ mod imp {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
+        GetClientRect, GetWindowLongPtrW, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
+        SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, WS_EX_TOPMOST,
     };
 
     /// Windows が埋めた字の並び（0 で終わる UTF-16）を文字列に。
@@ -92,6 +104,10 @@ mod imp {
         unsafe {
             let _ = SetForegroundWindow(h);
         }
+    }
+
+    pub fn on_top(window: &gpui::Window) -> bool {
+        hwnd(window).is_some_and(|h| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0)
     }
 
     pub fn hide(window: &gpui::Window) {

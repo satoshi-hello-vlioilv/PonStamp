@@ -32,12 +32,17 @@ pub enum Tool {
     Number,
     Mosaic,
     Stamp,
+    /// 書き込まずに、写っている字を読む
+    Read,
 }
 
 impl Tool {
-    /// 画面に並べる順。
-    pub const ALL: [Tool; 10] =
-        [Tool::Select, Tool::Crop, Tool::Frame, Tool::Arrow, Tool::Text, Tool::Number, Tool::Marker, Tool::Pen, Tool::Mosaic, Tool::Stamp];
+    /// 画面に並べる順（働きごとの組: 画像そのもの・書き込む・写っている字を扱う）。
+    pub const GROUPS: [&[Tool]; 3] = [
+        &[Tool::Select, Tool::Crop],
+        &[Tool::Frame, Tool::Arrow, Tool::Text, Tool::Number, Tool::Marker, Tool::Pen, Tool::Stamp],
+        &[Tool::Mosaic, Tool::Read],
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -51,6 +56,7 @@ impl Tool {
             Tool::Number => "番号",
             Tool::Mosaic => "モザイク",
             Tool::Stamp => "印",
+            Tool::Read => "文字をコピー",
         }
     }
 
@@ -67,17 +73,18 @@ impl Tool {
             Tool::Number => "クリックするたびに ①②③ と順に置く",
             Tool::Mosaic => "隠したい所をドラッグで囲む",
             Tool::Stamp => "印を選び、押したい所をクリック",
+            Tool::Read => "コピーしたい文字をドラッグで囲む・クリックでその行",
         }
     }
 
     /// 色が効く道具か。
     pub fn has_color(self) -> bool {
-        !matches!(self, Tool::Select | Tool::Crop | Tool::Mosaic | Tool::Stamp)
+        !matches!(self, Tool::Select | Tool::Crop | Tool::Mosaic | Tool::Stamp | Tool::Read)
     }
 
     /// 太さ・大きさが効く道具か。
     pub fn has_size(self) -> bool {
-        !matches!(self, Tool::Select | Tool::Crop)
+        !matches!(self, Tool::Select | Tool::Crop | Tool::Read)
     }
 }
 

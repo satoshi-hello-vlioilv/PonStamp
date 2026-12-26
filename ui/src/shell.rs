@@ -9,6 +9,7 @@ use crate::api::{api, run, strings, Backend, Folder, Res, Take};
 use crate::capture::{self, Auto, CaptureView, StampPick};
 use crate::icons::{icon, Ic};
 use crate::imaging::{self, Ground};
+use crate::pin::{self, PinAct};
 use crate::settings::ver_text;
 use crate::theme::{self, fs, pal, u};
 use crate::widgets::{btn_primary_small, btn_quiet, btn_small, seg, seg_btn, tip, toast_box};
@@ -80,6 +81,14 @@ pub enum Undo {
 
 /// 元に戻せる知らせの段。ほかの知らせ（後から届く「コピーしました」など）に消されないよう、段を分けて上に積む。
 const UNDOABLE: usize = 1;
+
+/// 字をコピーした知らせ（n: 字の数）。
+pub(crate) fn copied_text(n: usize) -> String {
+    match n {
+        0 => "そこには読み取れた文字がありません".into(),
+        _ => format!("文字をコピーしました（{n} 字）。このまま Ctrl+V で貼れます"),
+    }
+}
 
 /// 保存した知らせの字。フォルダの名とファイルの名だけを言う（全体の道は長く、知らせに収まらない。開くのは「保存フォルダ」）。
 pub(crate) fn saved_text(path: &str) -> String {
@@ -816,7 +825,7 @@ impl MainView {
                 let done = if saved {
                     "コピーして、「画面キャプチャ」フォルダに保存しました"
                 } else {
-                    "撮った画像をコピーしました。このまま Ctrl+V で貼れます"
+                    "画像をコピーしました。このまま Ctrl+V で貼れます"
                 };
                 match fails.is_empty() {
                     true if aloud => me.say(done, false, cx),
@@ -875,6 +884,44 @@ impl MainView {
                 }
             },
         );
+    }
+
+    /// 1 枚を、いまの見た目のまま手前に留める（小さな窓）。
+    pub fn pin_shot(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(doc) = self.capture.update(cx, |v, _| Some(v.find(id)?.doc.clone())) else { return };
+        let (image, scale, dpi) = (Arc::new(doc.output()), doc.scale(), doc.dpi());
+        let kept = image.clone();
+        let on = move |act, cx: &mut gpui::App| {
+            let image = kept.clone();
+            crate::on_main(cx, |me, cx| match act {
+                PinAct::Copy => me.copy_out(
+                    move || ps_core::pngx::encode(&image, dpi),
+                    dpi,
+                    "留めた画像をコピーしました。Ctrl+V で貼れます".into(),
+                    true,
+                    cx,
+                ),
+                PinAct::Edit => me.edit_pinned(id, &image, scale, cx),
+                PinAct::Close => {}
+            });
+        };
+        // 画面を変えている途中なので、終わってから窓を開く
+        cx.defer(move |cx| pin::open(image, scale, on, cx));
+    }
+
+    /// 留めた画像を書き込みの画面で開く（並びから外れていたら、留めた見た目で足す）。
+    fn edit_pinned(&mut self, id: u64, image: &tiny_skia::Pixmap, scale: f32, cx: &mut Context<Self>) {
+        self.page = Page::Capture;
+        self.dialog = Dialog::None;
+        self.capture.update(cx, |v, cx| match v.position(id) {
+            Some(i) => v.open(i, cx),
+            None => {
+                v.add(image.clone(), scale, cx);
+            }
+        });
+        self.sync_capture(cx);
+        api(cx).0.show();
+        cx.notify();
     }
 
     /// 書き込んだ画像をコピーする。
@@ -937,6 +984,17 @@ impl MainView {
         match ev {
             capture::Event::Take(t, delay) => self.take(*t, *delay, cx),
             capture::Event::Copy => self.copy_shot("書き込んだ画像をコピーしました。貼り付け先で Ctrl+V", cx),
+            capture::Event::Text(t) => {
+                let n = t.chars().filter(|c| !c.is_whitespace()).count();
+                if n > 0 {
+                    cx.write_to_clipboard(ClipboardItem::new_string(t.clone()));
+                }
+                self.say(copied_text(n), false, cx);
+            }
+            capture::Event::Merged(image, scale) => {
+                self.take_shot(image.as_ref().clone(), *scale, true, cx);
+            }
+            capture::Event::Pin(id) => self.pin_shot(*id, cx),
             capture::Event::Save => self.save_shot(cx),
             capture::Event::OpenFolder => self.open_folder(Folder::Capture, cx),
             capture::Event::Removed(n) => self.say_with(format!("撮った画像を {n} 枚消しました"), false, Some(Undo::Shots(*n)), cx),

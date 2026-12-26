@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// 札の大きさ（論理 px。札の窓の大きさ）。
-pub const CARD: (f32, f32) = (440.0, 132.0);
+pub const CARD: (f32, f32) = (544.0, 132.0);
 /// 札を出しておく長さ・消した後に「元に戻す」を出しておく長さ（指を載せている間は、どちらも消えない）。
 const STAY: Duration = Duration::from_secs(8);
 const STAY_GONE: Duration = Duration::from_secs(5);
@@ -21,6 +21,8 @@ pub enum CardAct {
     /// 書き込みの画面を開く
     Edit,
     Save,
+    /// 手前に留める
+    Pin,
     /// 自動で保存した物のフォルダを開く
     Folder,
     /// 撮り損ねを捨てる
@@ -167,6 +169,9 @@ impl Render for Card {
             vec![
                 self.button("cardEdit", Ic::Pencil, "書き込む", true, CardAct::Edit, cx).into_any_element(),
                 keep.into_any_element(),
+                self.button("cardPin", Ic::Pin, "留める", false, CardAct::Pin, cx)
+                    .tooltip(tip("手前に留める（見ながら入力できる）"))
+                    .into_any_element(),
                 // 進むボタンから離して右端に置く（押し間違えない）
                 div().flex_1().into_any_element(),
                 self.quiet("cardDiscard", Ic::Trash, 34.0, CardAct::Discard, cx).tooltip(tip(what)).into_any_element(),

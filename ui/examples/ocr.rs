@@ -22,6 +22,19 @@ const LINES: [&str; 10] = [
     "Windows 11 Pro 64ビット バージョン 24H2",
     "請求書の発行日と支払期限をご確認のうえ、ご返信ください",
 ];
+/// 読み違いの直し方（core の tidy.rs）を決めるのに**使っていない**文。直しが見本にだけ効く物になっていないかを確かめる。
+const FRESH: [&str; 10] = [
+    "会議の資料を共有フォルダーに置きました。ご確認ください。",
+    "お客様番号 K-3051-7788 / 担当 鈴木花子",
+    "D:\\Projects\\report\\月次報告_12月.docx",
+    "メール tanaka@mail.example.jp 携帯 090-8765-4321",
+    "アップデートの後に、パソコンを再起動してください",
+    "在庫数 1,250 個、単価 3,980円、値引き 10%",
+    "エラーが発生したため、処理を中止しました (0xC0000005)",
+    "納品先の住所と電話番号をもう一度お知らせください",
+    "Microsoft Excel で開くと、文字が崩れることがあります",
+    "ネットワークの設定を変更する権限がありません",
+];
 /// 字体・字の大きさ（画素。100% の表示で 12、125% で 15、150% で 18 くらい）・字と地の色。
 const LOOKS: [(&str, f32, u32, u32); 7] = [
     ("Yu Gothic UI", 12.0, 0x1d2330, 0xffffff),
@@ -40,15 +53,15 @@ fn color(c: u32) -> Color {
     Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
 }
 
-fn draw((font, size, fg, bg): (&str, f32, u32, u32)) -> Pixmap {
+fn draw(lines: &[&str], (font, size, fg, bg): (&str, f32, u32, u32)) -> Pixmap {
     let step = (size * 2.0).ceil();
-    let mut pm = Pixmap::new((size * 44.0) as u32, (step * (LINES.len() as f32 + 1.0)) as u32).expect("画像の大きさ");
+    let mut pm = Pixmap::new((size * 44.0) as u32, (step * (lines.len() as f32 + 1.0)) as u32).expect("画像の大きさ");
     pm.fill(color(bg));
     let chain = FontBook::system().chain_of(&[font, "Yu Gothic", "Meiryo", "MS Gothic", "IPAexGothic", "IPAPGothic"]);
     let mut paint = Paint { anti_alias: true, ..Default::default() };
     paint.set_color(color(fg));
     let s = size / ps_core::stamp::font::FS;
-    for (i, t) in LINES.iter().enumerate() {
+    for (i, t) in lines.iter().enumerate() {
         if let Some(p) = chain.path_of(t) {
             let at = Transform::from_translate(size, step * (i as f32 + 1.0)).pre_scale(s, s);
             pm.fill_path(&p, &paint, FillRule::Winding, at, None);
@@ -57,38 +70,52 @@ fn draw((font, size, fg, bg): (&str, f32, u32, u32)) -> Pixmap {
     pm
 }
 
-fn main() {
-    let out = std::env::args().nth(1);
-    let want = LINES.join("\n");
+/// 1 組の文を、見た目と倍率ごとに読む → 倍率ごとの誤りの率（見た目をならした物）。
+fn measure(name: &str, lines: &[&str], out: Option<&str>) -> [f32; ZOOMS.len()] {
+    let want = lines.join("\n");
     let mut total = [0.0f32; ZOOMS.len()];
+    println!("== {name}");
     for (i, look) in LOOKS.into_iter().enumerate() {
-        let pm = draw(look);
-        if let Some(d) = &out {
+        let pm = draw(lines, look);
+        if let Some(d) = out {
             std::fs::create_dir_all(d).expect("出力フォルダ");
-            pm.save_png(format!("{d}/{i}.png")).expect("画像を書く");
+            pm.save_png(format!("{d}/{name}-{i}.png")).expect("画像を書く");
         }
         for (z, zoom) in ZOOMS.into_iter().enumerate() {
             let from = Instant::now();
-            let got = match ps_ui::ocr::read_at(&pm, zoom) {
-                Ok(w) => paste(&spans(w)),
+            let words = match ps_ui::ocr::read_at(&pm, zoom) {
+                Ok(w) => w,
                 Err(e) => {
                     println!("FAIL {e}");
                     std::process::exit(1);
                 }
             };
+            let ms = from.elapsed().as_millis();
+            let tall = words.iter().map(|w| w.area.h).max().unwrap_or(0);
+            let got = paste(&spans(words));
             let e = error_rate(&want, &got);
             total[z] += e / LOOKS.len() as f32;
-            println!("{} {}px 倍率 {zoom}: 誤り {:.1}%（{} ms）", look.0, look.1, e * 100.0, from.elapsed().as_millis());
+            println!("{} {}px 倍率 {zoom}: 誤り {:.1}%（{ms} ms・字の高さ {tall}）", look.0, look.1, e * 100.0);
             if zoom == ps_ui::ocr::ZOOM {
                 println!("{got}\n");
             }
         }
     }
     for (z, e) in ZOOMS.iter().zip(total) {
-        println!("平均 倍率 {z}: 誤り {:.1}%", e * 100.0);
+        println!("平均 {name} 倍率 {z}: 誤り {:.1}%", e * 100.0);
     }
-    let mine = ZOOMS.iter().position(|z| *z == ps_ui::ocr::ZOOM).map_or(1.0, |i| total[i]);
-    let ok = mine <= LIMIT;
-    println!("{} 誤りの率 {:.1}%（上限 {:.0}%）", if ok { "OK" } else { "FAIL" }, mine * 100.0, LIMIT * 100.0);
+    total
+}
+
+fn main() {
+    let out = std::env::args().nth(1);
+    let sets = [("見本の文", &LINES), ("直しに使っていない文", &FRESH)];
+    let mine = ZOOMS.iter().position(|z| *z == ps_ui::ocr::ZOOM).expect("アプリの倍率も測る");
+    let mut ok = true;
+    for (name, lines) in sets {
+        let e = measure(name, lines, out.as_deref())[mine];
+        ok &= e <= LIMIT;
+        println!("{} {name}: 誤りの率 {:.1}%（上限 {:.0}%）", if e <= LIMIT { "OK" } else { "FAIL" }, e * 100.0, LIMIT * 100.0);
+    }
     std::process::exit(i32::from(!ok));
 }

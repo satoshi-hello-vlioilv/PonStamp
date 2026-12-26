@@ -7,7 +7,9 @@
 pub mod doc;
 pub mod mark;
 pub mod secret;
+pub mod sheet;
 pub mod text;
+mod tidy;
 
 pub use doc::Doc;
 pub use mark::{Mark, Shape, Tool};

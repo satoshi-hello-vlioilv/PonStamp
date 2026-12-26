@@ -208,6 +208,7 @@ fn take_area(win: AnyWindowHandle, inside: bool, s: &Screen, a: Area, cx: &mut A
             _ => {
                 on_main(cx, |me, cx| match act {
                     CardAct::Save => me.save_shot_aloud(id, cx),
+                    CardAct::Pin => me.pin_shot(id, cx),
                     CardAct::Folder => me.open_folder(Folder::Capture, cx),
                     CardAct::Discard => me.discard_shot(id, cx),
                     _ => me.undiscard_shot(id, cx),
@@ -217,7 +218,7 @@ fn take_area(win: AnyWindowHandle, inside: bool, s: &Screen, a: Area, cx: &mut A
         if let Some((before, _)) = SHOWN.take() {
             let _ = cx.update_window(before, |_, window, _| window.remove_window());
         }
-        toast::popup(cx, CARD, move |window, cx| {
+        ps_ui::popup::open(cx, ps_ui::popup::corner(CARD, cx), CARD, false, move |window, cx| {
             SHOWN.set(Some((window.window_handle(), cx.weak_entity())));
             let mut card = card;
             card.stay(window, cx);

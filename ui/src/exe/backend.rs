@@ -10,11 +10,13 @@ use ps_core::hotkey::ACTIONS;
 use ps_core::naming::{Part, Rule};
 use ps_core::paths::read_json;
 use ps_core::release::DISTRIBUTE;
+use ps_core::shot::text::Word;
 use ps_core::{files, install, pngx};
 use ps_ui::api::{Backend, Folder, Res, Take};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use tiny_skia::Pixmap;
 
 pub struct Real {
     ctx: Arc<Ctx>,
@@ -127,6 +129,10 @@ impl Backend for Real {
         let rule = Rule::of(self.ctx.store.load()["captureName"].as_str().unwrap_or(""));
         let taken = if rule.has(Part::Count) { files::png_names(&self.ctx.folder(Folder::Capture)) } else { vec![] };
         Ok(rule.name(now(), taken.iter().map(String::as_str)))
+    }
+
+    fn read_text(&self, image: &Pixmap) -> Res<Vec<Word>> {
+        ps_ui::ocr::read(image)
     }
 
     fn discard(&self, copied: Option<u32>, file: Option<&str>) -> Res<()> {
@@ -315,6 +321,10 @@ impl Backend for Real {
     fn order_delay(&self) -> Res<Value> {
         self.ctx.fleet.delay()?;
         Ok(self.ctx.fleet.status())
+    }
+
+    fn show(&self) {
+        send(Cmd::Show);
     }
 
     fn quit(&self) {

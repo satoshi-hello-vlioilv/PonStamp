@@ -6,6 +6,8 @@
 use crate::api::Take;
 use crate::icons::{icon, Ic};
 use crate::imaging;
+use crate::merge::Merge;
+use crate::reading::{Lasso, Read};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn_primary, btn_small, hint, keycap, seg, seg_btn, tip, toast_box};
 use gpui::prelude::*;
@@ -39,6 +41,12 @@ pub enum Event {
     Copy,
     Save,
     OpenFolder,
+    /// 手前に留める（番号の 1 枚）
+    Pin(u64),
+    /// 何枚かをまとめた 1 枚（画像と、表示倍率）
+    Merged(Arc<Pixmap>, f32),
+    /// 読み取った字をクリップボードへ
+    Text(String),
     /// 並びから消した（元に戻せる枚数）
     Removed(usize),
 }
@@ -54,6 +62,8 @@ pub(crate) struct Shot {
     /// 保存した後に変えていないか
     pub saved: bool,
     pub auto: Auto,
+    /// 写っている字
+    pub text: Read,
 }
 
 /// 撮ったときに、アプリが自分で置いた物（撮り損ねを捨てるときに、一緒に片付ける）。
@@ -95,7 +105,11 @@ pub struct CaptureView {
     stamp: usize,
     /// 撮り方ごとのショートカットキー（画面に出す字）
     pub(crate) keys: [String; 3],
-    tool: Tool,
+    pub(crate) tool: Tool,
+    /// 文字をコピーするための囲み
+    pub(crate) lasso: Option<Lasso>,
+    /// 何枚かを 1 枚にまとめている途中（この間、下の並びは選ぶ所になる）
+    pub(crate) merge: Option<Merge>,
     color: u32,
     size: usize,
     delay: u64,
@@ -111,12 +125,15 @@ pub struct CaptureView {
     /// 画面に出している画像（縮めた物）と、それを作った条件
     shown: Option<Arc<RenderImage>>,
     shown_for: Option<(usize, Area, u32, u32)>,
-    old: Vec<Arc<RenderImage>>,
+    pub(crate) old: Vec<Arc<RenderImage>>,
     /// 画像を描いた所（指の位置を画素に直す）
     place: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl EventEmitter<Event> for CaptureView {}
+
+/// 道具の列の幅。
+const TOOLS: f32 = 142.0;
 
 fn tool_icon(t: Tool) -> Ic {
     match t {
@@ -130,6 +147,7 @@ fn tool_icon(t: Tool) -> Ic {
         Tool::Number => Ic::ListOrdered,
         Tool::Mosaic => Ic::Grid3x3,
         Tool::Stamp => Ic::Stamp,
+        Tool::Read => Ic::ScanText,
     }
 }
 
@@ -162,6 +180,8 @@ impl CaptureView {
             stamp: 0,
             keys: Default::default(),
             tool: Tool::Frame,
+            lasso: None,
+            merge: None,
             color: COLORS[0].0,
             size: 1,
             delay: 0,
@@ -194,7 +214,8 @@ impl CaptureView {
         let thumb = imaging::shot_thumb(doc.flat(), doc.view(), THUMB.0, THUMB.1);
         self.last_id += 1;
         let at = chrono::Local::now().format("%H:%M").to_string();
-        self.shots.insert(0, Shot { id: self.last_id, doc, thumb: thumb.clone(), at, saved: false, auto: Auto::default() });
+        self.shots
+            .insert(0, Shot { id: self.last_id, doc, thumb: thumb.clone(), at, saved: false, auto: Auto::default(), text: Read::Not });
         for s in self.shots.drain(KEEP.min(self.shots.len())..) {
             self.old.extend(s.thumb);
         }
@@ -207,6 +228,11 @@ impl CaptureView {
         self.reset(cx);
         self.cur = i.min(self.shots.len().saturating_sub(1));
         cx.notify();
+    }
+
+    /// その番号の 1 枚が、並びの何番目か。
+    pub(crate) fn position(&self, id: u64) -> Option<usize> {
+        self.shots.iter().position(|s| s.id == id)
     }
 
     /// いま開いている 1 枚の番号。
@@ -275,6 +301,7 @@ impl CaptureView {
     pub fn pick_tool(&mut self, t: Tool, cx: &mut Context<Self>) {
         self.reset(cx);
         self.tool = t;
+        self.retry_reading();
         cx.notify();
     }
 
@@ -285,7 +312,9 @@ impl CaptureView {
     }
 
     /// 途中の物をやめる。
-    fn reset(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reset(&mut self, cx: &mut Context<Self>) {
+        self.merge_stop(cx);
+        self.lasso = None;
         (self.draft, self.crop, self.selected, self.moving, self.text_at) = (None, None, None, None, None);
         self.old.extend(self.draft_img.take().map(|(_, i)| i));
         self.shown_for = None;
@@ -293,12 +322,12 @@ impl CaptureView {
     }
 
     /// 書き込みの基準の太さ（画素。撮った画面の表示倍率に合わせる）。
-    fn px_size(&self) -> f32 {
+    pub(crate) fn px_size(&self) -> f32 {
         SIZES[self.size] * self.doc().map_or(1.0, Doc::scale)
     }
 
     /// いまの 1 枚を変え、絵と見本を作り直す。
-    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Doc) -> bool) -> bool {
+    pub(crate) fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Doc) -> bool) -> bool {
         let Some(s) = self.shots.get_mut(self.cur) else { return false };
         let done = f(&mut s.doc);
         if done {
@@ -334,10 +363,19 @@ impl CaptureView {
     pub(crate) fn key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let m = ev.keystroke.modifiers;
         let ctrl = m.control || m.platform;
+        if self.merge.is_some() {
+            match ev.keystroke.key.as_str() {
+                "escape" => self.merge_stop(cx),
+                "enter" => self.merge_done(cx),
+                _ => return false,
+            }
+            return true;
+        }
         match ev.keystroke.key.as_str() {
             "z" if ctrl && m.shift => self.redo(cx),
             "z" if ctrl => self.undo(cx),
             "y" if ctrl => self.redo(cx),
+            "c" if ctrl && self.copy_text(cx) => {} // 文字の道具では、選んだ文字
             "c" | "enter" if ctrl => cx.emit(Event::Copy),
             "s" if ctrl => cx.emit(Event::Save),
             "delete" | "backspace" if !ctrl => self.delete_selected(cx),
@@ -395,6 +433,7 @@ impl CaptureView {
             Tool::Arrow => Shape::Arrow(p, p),
             Tool::Frame => Shape::Frame(p, p),
             Tool::Mosaic => Shape::Mosaic(p, p),
+            Tool::Read => return self.lasso_from(p, cx),
         };
         self.set_draft(Mark { shape, color: self.color, size: self.px_size() }, None, cx);
     }
@@ -416,6 +455,9 @@ impl CaptureView {
             return;
         }
         let Some(p) = self.pixel(ev.position) else { return };
+        if self.lasso_to(p, cx) {
+            return;
+        }
         if let Some((_, to)) = &mut self.crop {
             *to = p;
             cx.notify();
@@ -452,6 +494,9 @@ impl CaptureView {
     }
 
     fn up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.lasso_end(cx) {
+            return;
+        }
         if let Some((a, b)) = self.crop.take() {
             let i = |p: (f32, f32)| (p.0.round() as i32, p.1.round() as i32);
             self.edit(cx, |d| d.crop_to(Area::between(i(a), i(b))));
@@ -576,11 +621,27 @@ impl CaptureView {
                                 .items_center()
                                 .gap(u(6.))
                                 .child("コピー")
-                                .when(wide, |d| d.child(div().text_size(u(fs::XS)).child("Ctrl+C"))),
+                                .when(wide && self.tool != Tool::Read, |d| d.child(div().text_size(u(fs::XS)).child("Ctrl+C"))),
                         )
                         .py(u(6.))
-                        .tooltip(tip("書き込んだ画像をコピー（Ctrl+C）"))
+                        .tooltip(tip(if self.tool == Tool::Read {
+                            "書き込んだ画像をコピー"
+                        } else {
+                            "書き込んだ画像をコピー（Ctrl+C）"
+                        }))
                         .on_click(cx.listener(|this, _, window, cx| this.hand_over(Event::Copy, window, cx))),
+                    )
+                    .child(
+                        btn_small(
+                            "btnShotPin",
+                            div().flex().items_center().gap(u(5.)).child(icon(Ic::Pin, 14.0, pal::MUTED)).child("手前に留める"),
+                        )
+                        .tooltip(tip("この画像を小さな窓で、いつも手前に出す（見ながら入力できる）"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(id) = this.open_id() {
+                                this.hand_over(Event::Pin(id), window, cx)
+                            }
+                        })),
                     )
                     .child(
                         btn_small("btnShotSave", "PNG保存")
@@ -609,14 +670,20 @@ impl CaptureView {
         }))
     }
 
-    /// 左の道具の列。
+    /// 左の道具の列（働きごとの組の間に、細い線を引く）。
     fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let line = || div().flex_none().h(px(1.)).mx(u(4.)).my(u(2.)).bg(rgb(pal::LINE)).into_any_element();
+        let mut list = vec![];
+        for (i, group) in Tool::GROUPS.into_iter().enumerate() {
+            list.extend((i > 0).then(line));
+            list.extend(group.iter().map(|t| self.tool_button(*t, cx).into_any_element()));
+        }
         div()
             .id("shotTools")
             .flex()
             .flex_col()
             .flex_none()
-            .w(u(124.))
+            .w(u(TOOLS))
             .h_full()
             .overflow_y_scroll()
             .gap(u(2.))
@@ -624,32 +691,54 @@ impl CaptureView {
             .border_r_1()
             .border_color(rgb(pal::LINE))
             .bg(rgb(pal::PANEL))
-            .children(Tool::ALL.map(|t| {
-                let on = self.tool == t;
-                let tone = if on { pal::ACCENT } else { pal::TEXT };
-                div()
-                    .id(format!("tool-{}", t.label()))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(u(9.))
-                    .px(u(10.))
-                    .h(u(33.))
-                    .rounded(u(8.))
-                    .border_1()
-                    .border_color(if on { rgb(pal::ACCENT).into() } else { gpui::transparent_black() })
-                    .text_size(u(fs::SM))
-                    .text_color(rgb(tone))
-                    .when(on, |d| d.bg(rgb(pal::ACCENT_SOFT)).font_weight(FontWeight::BOLD))
-                    .when(!on, |d| d.hover(|s| s.bg(rgb(pal::CHIP))))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.put_text(window, cx); // 打ちかけの字を、消さずに書き込む
-                        this.pick_tool(t, cx)
-                    }))
-                    .child(icon(tool_icon(t), 17.0, tone))
-                    .child(t.label())
+            .children(list)
+    }
+
+    fn tool_button(&self, t: Tool, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.tool == t;
+        let tone = if on { pal::ACCENT } else { pal::TEXT };
+        // 隠した方がよさそうな所が見つかっていれば、モザイクに数を出す（どの道具のときも気づける）
+        let found = if t == Tool::Mosaic { self.to_hide() } else { 0 };
+        div()
+            .id(format!("tool-{}", t.label()))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(u(9.))
+            .px(u(10.))
+            .h(u(29.))
+            .rounded(u(8.))
+            .border_1()
+            .border_color(if on { rgb(pal::ACCENT).into() } else { gpui::transparent_black() })
+            .text_size(u(fs::SM))
+            .text_color(rgb(tone))
+            .when(on, |d| d.bg(rgb(pal::ACCENT_SOFT)).font_weight(FontWeight::BOLD))
+            .when(!on, |d| d.hover(|s| s.bg(rgb(pal::CHIP))))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.put_text(window, cx); // 打ちかけの字を、消さずに書き込む
+                this.pick_tool(t, cx)
             }))
+            .child(icon(tool_icon(t), 17.0, tone))
+            .child(t.label())
+            .when(found > 0, |d| {
+                d.tooltip(tip(format!("隠した方がよさそうな所が {found} か所あります"))).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .ml_auto()
+                        .min_w(u(19.))
+                        .h(u(19.))
+                        .px(u(5.))
+                        .rounded_full()
+                        .bg(rgb(pal::FOCUS))
+                        .text_color(rgb(pal::ON_FILL))
+                        .text_size(u(fs::XS))
+                        .font_weight(FontWeight::BOLD)
+                        .child(found.to_string()),
+                )
+            })
     }
 
     /// 選んだ道具の決め事（印・色・太さ）と使い方。
@@ -709,12 +798,19 @@ impl CaptureView {
             .when(t == Tool::Stamp, |d| d.child(div().flex().gap(u(4.)).children(stamps.take(9))))
             .when(t.has_color(), |d| d.child(div().flex().items_center().gap(u(1.)).children(colors)))
             .when(t.has_size(), |d| d.child(sizes))
+            .children(self.reading_options(cx))
             // コピー・保存の知らせは、押したボタンのすぐ下のここに、使い方と入れ替えて出す（書き込んでいる画像に重ねない）
             .child(match self.said.clone() {
                 Some(text) => {
                     div().flex().flex_1().min_w_0().justify_end().child(toast_box(false).child(div().min_w_0().truncate().child(text)))
                 }
-                None => div().flex_1().min_w_0().text_size(u(fs::SM)).text_color(rgb(pal::MUTED)).child(t.guide()),
+                None => div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(u(fs::SM))
+                    .text_color(rgb(pal::MUTED))
+                    .truncate()
+                    .child(self.reading_guide().unwrap_or(t.guide())),
             })
     }
 
@@ -773,6 +869,7 @@ impl CaptureView {
                 .border_dashed()
                 .border_color(rgb(pal::FOCUS))
         });
+        let marks = self.reading_marks(|a| to_view(a, point(px(0.), px(0.))), cx);
         let typing = self.text_at.map(|(x, y)| {
             let left = px((x - view.x as f32) * per).min(w - u(260.)).max(px(0.));
             let top = px((y - view.y as f32) * per).min(h - u(40.)).max(px(0.));
@@ -799,12 +896,13 @@ impl CaptureView {
                 .shadow_md()
                 .cursor(match self.tool {
                     Tool::Select => CursorStyle::Arrow,
-                    Tool::Text => CursorStyle::IBeam,
+                    Tool::Text | Tool::Read => CursorStyle::IBeam,
                     _ => CursorStyle::Crosshair,
                 })
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.down(ev, window, cx)))
                 .child(picture)
                 .children(outline)
+                .children(marks)
                 .children(typing)
                 .into_any_element(),
         )
@@ -829,9 +927,12 @@ impl CaptureView {
             .bg(rgb(pal::CHIP))
             .child(hint("撮った画像").flex_none().child(div().child(format!("{} 枚", self.shots.len()))))
             .child(div().id("shotStrip").flex().flex_1().min_w_0().items_center().gap(u(6.)).overflow_x_scroll().children(
-                (0..self.shots.len()).map(|i| {
+                self.strip_order().into_iter().map(|i| {
                     let v = view.clone();
-                    self.thumb_tile(view, i, (92.0, 50.0), i == self.cur).on_click(move |_, _, cx| v.update(cx, |v, cx| v.open(i, cx)))
+                    let (id, order) = (self.shots[i].id, self.merge_order(self.shots[i].id));
+                    self.thumb_tile(view, i, (92.0, 50.0), order.map_or(i == self.cur, |n| n > 0)).on_click(move |_, _, cx| {
+                        v.update(cx, |v, cx| if order.is_some() { v.merge_toggle(id, cx) } else { v.open(i, cx) })
+                    })
                 }),
             ))
             .child(
@@ -841,8 +942,12 @@ impl CaptureView {
                     .flex_none()
                     .items_end()
                     .gap(u(9.)) // 「元に戻す」と「すべて消す」を押し間違えないだけ離す
-                    .child(said.unwrap_or_else(about))
-                    .children(self.clear_button(view)),
+                    .map(|d| match self.merge_about(view) {
+                        Some((about, all)) => d.child(about).child(all),
+                        None => d
+                            .child(said.unwrap_or_else(about))
+                            .child(div().flex().gap(u(8.)).children(self.merge_button(view)).children(self.clear_button(view))),
+                    }),
             )
     }
 
@@ -863,7 +968,8 @@ impl CaptureView {
     /// 撮った 1 枚の札: 見本と、その下に撮った時刻・保存済みか・消すボタン（札を押したときの動きは呼ぶ側が付ける）。
     pub(crate) fn thumb_tile(&self, view: &Entity<Self>, i: usize, (w, h): (f32, f32), on: bool) -> gpui::Stateful<gpui::Div> {
         let (s, view) = (&self.shots[i], view.clone());
-        let (id, wide) = (s.id, w > 150.0);
+        let strip = view.clone();
+        let (id, wide, order) = (s.id, w > 150.0, self.merge_order(s.id));
         let remove = div()
             .id(format!("shot-x-{i}"))
             .flex()
@@ -900,24 +1006,40 @@ impl CaptureView {
                 // 絵は枠の丸みでは切れないので、上の角を絵の側でも丸める
                 div()
                     .h(u(h))
+                    .relative()
                     .overflow_hidden()
-                    .when_some(s.thumb.clone(), |d, im| d.child(img(im).size_full().rounded_t(u(5.)).object_fit(ObjectFit::Contain))),
+                    .when(order == Some(0), |d| d.opacity(0.45))
+                    .when_some(s.thumb.clone(), |d, im| d.child(img(im).size_full().rounded_t(u(5.)).object_fit(ObjectFit::Contain)))
+                    .when_some(order.filter(|n| *n > 0), |d, n| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(u(4.))
+                                .left(u(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(u(20.))
+                                .rounded_full()
+                                .bg(rgb(pal::TEXT))
+                                .text_color(rgb(pal::ON_FILL))
+                                .text_size(u(fs::XS))
+                                .font_weight(FontWeight::BOLD)
+                                .child(n.to_string()),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(u(4.))
-                    .h(u(TILE_FOOT))
-                    .pl(u(6.))
-                    .border_t_1()
-                    .border_color(rgb(pal::LINE))
+            .child(div().flex().items_center().gap(u(4.)).h(u(TILE_FOOT)).border_t_1().border_color(rgb(pal::LINE)).map(|d| {
+                if order.is_some_and(|n| n > 0) {
+                    return d.child(self.tile_arrows(&strip, id));
+                }
+                d.pl(u(6.))
                     .child(hint(s.at.clone()))
                     .child(div().id(format!("shot-kept-{i}")).flex().flex_1().min_w_0().items_center().gap(u(3.)).when(s.saved, |d| {
                         d.tooltip(tip("保存済み")).child(icon(Ic::Check, 13.0, pal::GOOD)).when(wide, |d| d.child(hint("保存済み")))
                     }))
-                    .child(remove),
-            )
+                    .when(order.is_none(), |d| d.child(remove))
+            }))
     }
 
     /// まだ何も撮っていないときの画面。
@@ -954,11 +1076,20 @@ impl Render for CaptureView {
         if self.shots.is_empty() {
             return root.child(self.empty(cx));
         }
+        if self.merge.is_none() {
+            self.sync_reading(cx);
+        }
         let zoom = f32::from(u(1.0));
         let vs = window.viewport_size();
         let (w, h) = (f32::from(vs.width) / zoom, f32::from(vs.height) / zoom);
-        // 道具の列（124）と余白・見出しの帯と上の帯と決め事（およそ 190）と下の帯を除いた所
-        let paper = self.paper((w - 124.0 - 40.0, (h - 192.0 - STRIP).max(120.0)), window, cx);
+        if self.merge.is_some() {
+            let paper = self.merge_paper((w - 80.0, (h - 180.0 - STRIP).max(120.0)), window, cx);
+            return root
+                .children(self.merge_bar(cx))
+                .child(div().flex().flex_1().min_h_0().items_center().justify_center().overflow_hidden().children(paper));
+        }
+        // 道具の列と余白・見出しの帯と上の帯と決め事（およそ 190）と下の帯を除いた所
+        let paper = self.paper((w - TOOLS - 40.0, (h - 192.0 - STRIP).max(120.0)), window, cx);
         root.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.up(ev, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.up(ev, cx)))
@@ -981,6 +1112,8 @@ impl Render for CaptureView {
 mod tests {
     use crate::shell::{MainView, Page};
     use gpui::{Context, HeadlessAppContext};
+    use ps_core::shot::sheet::{Lay, Sheet};
+    use ps_core::shot::Tool;
     use std::time::Duration;
 
     fn open() -> HeadlessAppContext {
@@ -1120,5 +1253,101 @@ mod tests {
             (now != (Page::Home, 5)).then_some(now)
         });
         assert_eq!(hit, Some((Page::Home, 4)));
+    }
+
+    /// まとめる: 撮った順に全部選ばれて始まり、外す・順を変えることができ、出来上がりは新しい 1 枚として並びに入る（元の画像は残る）。
+    #[test]
+    fn picked_shots_become_one_new_shot() {
+        let mut cx = open();
+        for (w, h) in [(300, 100), (200, 150), (120, 80), (90, 60)] {
+            on(&mut cx, |me, cx| {
+                me.take_shot(tiny_skia::Pixmap::new(w, h).unwrap(), 1.0, false, cx);
+            });
+        }
+        let picked = on(&mut cx, |me, cx| {
+            me.capture.update(cx, |v, cx| {
+                v.merge_start(cx);
+                let first = v.merge.as_ref().unwrap().picked.clone();
+                v.merge_toggle(2, cx);
+                v.merge_move(4, true, cx);
+                v.merge_move(1, true, cx); // 先頭は動かない
+                let now = v.merge.as_ref().unwrap().picked.clone();
+                let shown: Vec<u64> = v.strip_order().iter().map(|i| v.shots[*i].id).collect();
+                v.merge_set(Sheet { lay: Lay::Down, numbers: false }, cx);
+                v.merge_done(cx);
+                (first, now, shown)
+            })
+        });
+        assert_eq!(picked, (vec![1, 2, 3, 4], vec![1, 4, 3], vec![1, 4, 3, 2]), "選んだ順・並びに出す順");
+        cx.run_until_parked();
+        let (ids, open, _) = state(&mut cx);
+        assert_eq!((ids, open), (vec![5, 4, 3, 2, 1], Some(5)));
+        let size = on(&mut cx, |me, cx| {
+            let v = me.capture.read(cx);
+            assert!(v.merge.is_none(), "まとめ終えたら、書き込みの画面に戻る");
+            let a = v.doc().unwrap().view();
+            (a.w, a.h)
+        });
+        assert_eq!(size, (300 + 48, 100 + 60 + 80 + 24 * 4));
+    }
+
+    /// 1 枚では始まらず、まとめている途中に撮ると、撮った物が開く。
+    #[test]
+    fn merging_ends_when_something_else_is_opened() {
+        let mut cx = open();
+        take(&mut cx, 2);
+        let busy = |cx: &mut HeadlessAppContext| on(cx, |me, cx| me.capture.read(cx).merge.is_some());
+        on(&mut cx, |me, cx| {
+            me.capture.update(cx, |v, cx| {
+                v.merge_start(cx);
+                v.merge_all(false, cx);
+                v.merge_done(cx); // 何も選んでいなければ、まとめない
+            })
+        });
+        assert!(busy(&mut cx));
+        take(&mut cx, 1);
+        assert!(!busy(&mut cx));
+        assert_eq!(state(&mut cx).0, [3, 2, 1]);
+    }
+
+    /// 囲んだ所の字が、表の形のままクリップボードに入る。隠した候補は消え、元に戻すとまた出る。
+    #[test]
+    fn enclosed_text_is_copied_and_found_places_are_hidden() {
+        let mut cx = open();
+        let screen = crate::demo::screen(1600, 1000, 1.25);
+        on(&mut cx, |me, cx| {
+            for a in screen.windows.iter().take(2) {
+                me.take_shot(screen.cut(*a), 1.25, false, cx);
+            }
+            me.capture.update(cx, |v, cx| v.sync_reading(cx));
+        });
+        on(&mut cx, |me, cx| {
+            me.capture.update(cx, |v, cx| {
+                v.pick_tool(Tool::Read, cx);
+                v.lasso_from((8.0, 60.0), cx);
+                v.lasso_to((560.0, 150.0), cx);
+                assert!(v.lasso_end(cx));
+                assert!(v.copy_text(cx), "選んだ所は残り、Ctrl+C でもう 1 度コピーできる");
+            })
+        });
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some("品名\t数量\t単価\t金額\nノートパソコン\t12\t148,000\t1,776,000"));
+
+        on(&mut cx, |me, cx| {
+            me.capture.update(cx, |v, cx| {
+                v.open(1, cx);
+                v.sync_reading(cx);
+            })
+        });
+        let left = on(&mut cx, |me, cx| {
+            me.capture.update(cx, |v, cx| {
+                let before = v.to_hide();
+                v.hide_found(cx);
+                let after = v.to_hide();
+                v.undo(cx);
+                [before, after, v.to_hide()]
+            })
+        });
+        assert_eq!(left, [2, 0, 2]);
     }
 }

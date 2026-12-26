@@ -51,6 +51,9 @@ pub mod pal {
     pub const SEG_HOVER: u32 = 0xffffff88;
     // 撮る所を選ぶ幕（選んでいない所の暗がり・選んだ所の枠）
     pub const SHADE: u32 = 0x0b0f1799;
+    /// 画像の上で、読めた字・選んだ字に重ねる色（FOCUS を薄く）。
+    pub const READ: u32 = 0x245fcf14;
+    pub const READ_HOT: u32 = 0x245fcf40;
     pub const PICK: u32 = 0x3fd0dc;
     // 印の地（白紙と、透明を示す市松）
     pub const PAPER: u32 = 0xffffff;
