@@ -114,6 +114,12 @@ impl FontBook {
         !family.is_empty() && self.face_id(family).is_some()
     }
 
+    /// 名前の並びのうち、入っている最初の字体のファイルの中身と、その中の番号（PDF に入っていない字体の代わりに使う）。
+    pub fn file_of(&self, families: &[&str]) -> Option<(Vec<u8>, u32)> {
+        let id = families.iter().find_map(|f| self.face_id(f))?;
+        self.db.with_face_data(id, |data, index| (data.to_vec(), index))
+    }
+
     /// 日本語の字を描ける字体が 1 つでもあるか（試験・自己診断が、字体の無い PC を見分ける）。
     pub fn can_draw_japanese(&self) -> bool {
         let c = self.chain("");

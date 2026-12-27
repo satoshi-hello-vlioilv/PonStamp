@@ -10,6 +10,7 @@ pub mod install;
 pub mod naming;
 pub mod pack;
 pub mod paths;
+pub mod pdf;
 pub mod place;
 pub mod pngx;
 pub mod presets;

@@ -51,6 +51,14 @@ pub const NAMES: &[&str] = &[
     "capture-many",
     "capture-removed",
     "capture-removed-all",
+    "press-first",
+    "press",
+    "press-hover",
+    "press-wide",
+    "press-saved",
+    "press-blank",
+    "press-signed",
+    "large-press",
     "mitome",
     "date",
     "square",
@@ -172,6 +180,26 @@ fn mark_up(me: &mut MainView, cx: &mut Context<MainView>) {
     });
 }
 
+/// PDF に印を押している状態。
+fn pressing(name: &'static str, me: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
+    me.pressing = true;
+    me.sync_capture(cx);
+    if name == "press-first" {
+        return;
+    }
+    let view = me.press.clone();
+    view.update(cx, |v, cx| {
+        // 電子署名のある PDF の断りを見る場面（署名の印だけを足した見本）
+        let mark: &[u8] = if name == "press-signed" { b"\n%/ByteRange\n" } else { b"" };
+        v.read("C:\\Users\\yamada\\Documents\\見積書_見本商事.pdf".into(), move || Ok([&ps_core::pdf::sample(), mark].concat()), cx)
+    });
+    cx.spawn_in(window, async move |_, cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+        view.update_in(cx, |v, _, cx| v.scene(name.trim_start_matches("large-"), cx)).ok();
+    })
+    .detach();
+}
+
 /// 何枚も撮った状態（覚えておける 8 枚。2 枚は保存済み）。
 fn several(me: &mut MainView, cx: &mut Context<MainView>) {
     let (w, h, k) = (1600, 1000, 1.25);
@@ -280,6 +308,12 @@ pub fn run(name: &'static str, window: &mut Window, cx: &mut App) {
                 me.page = Page::Home;
             }
             "capture-many" => several(me, cx),
+            n if n.contains("press") => {
+                if n.starts_with("large") {
+                    me.set_zoom(125, window, cx);
+                }
+                pressing(n, me, window, cx);
+            }
             n if n.contains("-merge") => {
                 if n.starts_with("large") {
                     me.set_zoom(125, window, cx);

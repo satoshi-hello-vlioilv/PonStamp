@@ -59,6 +59,17 @@ async fn wait_for(cx: &mut AsyncApp, ok: impl Fn() -> bool) -> bool {
     ok()
 }
 
+/// 札が出るのを待って（5 秒まで）、ボタンを押す。札の窓は保存と別の流れで開くので、ファイルのほうが先にできることがある。→ 押せたか
+async fn press_card(cx: &mut AsyncApp, act: CardAct) -> bool {
+    for _ in 0..50 {
+        if cx.update(|cx| crate::snap::press_card(act, cx)) {
+            return true;
+        }
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+    }
+    false
+}
+
 /// 望みの知らせが出るまで待つ（5 秒まで。出なければ、そのとき出ている知らせ）。→ (知らせの字, 失敗の知らせか)
 async fn wait_toast(cx: &mut AsyncApp, want: fn(&str) -> bool) -> (String, bool) {
     let mut toast = None;
@@ -241,9 +252,9 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
         let first = made();
         crate::snap::begin(Take::Full, 0, false);
         let auto = wait_for(cx, || made() == first + 1).await;
-        let pressed = cx.update(|cx| crate::snap::press_card(CardAct::Discard, cx));
+        let pressed = press_card(cx, CardAct::Discard).await;
         let gone = wait_for(cx, || made() == first).await && wait_shots(cx, 3).await == 3;
-        let undone = cx.update(|cx| crate::snap::press_card(CardAct::Undo, cx));
+        let undone = press_card(cx, CardAct::Undo).await;
         let back = wait_for(cx, || made() == first + 1).await && wait_shots(cx, 4).await == 4;
         run.check(
             "撮ると自動で保存され、札で捨てると一緒に消え、元に戻せる",
@@ -251,7 +262,7 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
             format!("設定 {st}・保存 {auto}・札 {pressed}・片付け {gone}・戻す {undone}/{back}"),
         );
         // 後始末: 確かめで作ったファイルと設定を残さない
-        cx.update(|cx| crate::snap::press_card(CardAct::Discard, cx));
+        press_card(cx, CardAct::Discard).await;
         wait_for(cx, || made() == first).await;
         set(cx, was["autoSave"] == "on", was["captureName"].as_str().unwrap_or("").into());
         // 5f. 手前に留める: 札から留めると窓が 1 つ増え、並びから消しても残り、閉じると減る
@@ -260,7 +271,7 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
         wait_shots(cx, 4).await;
         cx.background_executor().timer(Duration::from_millis(300)).await;
         let before = windows(cx);
-        let pinned = cx.update(|cx| crate::snap::press_card(CardAct::Pin, cx));
+        let pinned = press_card(cx, CardAct::Pin).await;
         cx.background_executor().timer(Duration::from_millis(500)).await;
         let shown = cx.update(|cx| ps_ui::pin::all(cx).len());
         let resized =
@@ -316,6 +327,34 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
             "管理の画面が、置き場の中身を読める",
             place.is_ok() && there == failed.is_empty(),
             format!("届く: {there} {}", failed.join(" / ")),
+        );
+        // 5i. PDF に印を押す: 元の PDF はそのまま、隣に別の名前で置かれ、もう 1 度開ける
+        let b = backend.clone();
+        let stamped = cx
+            .background_executor()
+            .spawn(async move {
+                use ps_core::pdf::{sample, Paper, Put};
+                let dir = std::env::temp_dir().join(format!("ponstamp-pdf-{}", std::process::id()));
+                let from = dir.join("見本.pdf");
+                let body = sample();
+                let r = (|| -> Result<bool, String> {
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    std::fs::write(&from, &body).map_err(|e| e.to_string())?;
+                    let paper = Paper::open(std::fs::read(&from).map_err(|e| e.to_string())?)?;
+                    let image = Arc::new(ps_core::stamp::render(&Default::default(), 200, Default::default(), None));
+                    let new = b.save_pdf(&from, paper.stamped(&[Put { page: 0, at: (100.0, 300.0), size: (60.0, 60.0), image }])?)?;
+                    let (old, new) = (std::fs::read(&from).map_err(|e| e.to_string())?, std::fs::read(new).map_err(|e| e.to_string())?);
+                    let differs = paper.draw(0, 1.0)? != Paper::open(new.clone())?.draw(0, 1.0)?;
+                    Ok(old == body && new.starts_with(&body) && differs)
+                })();
+                let _ = std::fs::remove_dir_all(&dir);
+                r
+            })
+            .await;
+        run.check(
+            "PDF に印を押して、別の名前で保存できる",
+            stamped == Ok(true),
+            stamped.map_or_else(|e| e, |ok| format!("元のまま・印が見える: {ok}")),
         );
         // 6. 画面の止まりが無い
         let panics = PANICS.lock().unwrap_or_else(|e| e.into_inner()).clone();

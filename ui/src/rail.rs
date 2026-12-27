@@ -1,5 +1,6 @@
 //! 左の帯（登録した印）。札: 見本と名前を押すと呼び出す・「コピー」で登録した形のままコピー（Ctrl+1〜9）・「直す ▾」で名前・並べ替え・削除。
 
+use crate::icons::{icon, Ic};
 use crate::shell::{MainView, Metrics};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn_small, dismiss, float_below, menu_item, menu_list, tip};
@@ -127,6 +128,15 @@ impl MainView {
                     .w_full()
                     .tooltip(tip("いま作っている印を登録します"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_name_dialog(None, window, cx))),
+            )
+            .child(
+                btn_small(
+                    "btnPress",
+                    div().flex().items_center().gap(u(6.)).child(icon(Ic::FileText, 16.0, pal::ACCENT)).child("PDF に印を押す"),
+                )
+                .w_full()
+                .tooltip(tip("PDF を開いて、押したい所に印を押します"))
+                .on_click(cx.listener(|this, _, window, cx| this.go_press(window, cx))),
             )
             .child(
                 div()

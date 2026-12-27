@@ -23,6 +23,7 @@ icon_assets!(
         Clock,
         Columns3,
         FolderOpen,
+        FileText,
         House,
         Images,
         LayoutGrid,

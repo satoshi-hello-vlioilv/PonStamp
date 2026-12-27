@@ -23,4 +23,7 @@ png = "0.18"
 # どれも GPUI の依存に入っている物と同じ版（新しい箱は増えない）
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
 fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "memmap"] }
+# PDF に印を押す（pdf.rs）: ページを描く（hayro。Rust だけで書かれた物。描く台は GPUI と別の CPU の物）・印を書き足す（lopdf）
+hayro = "0.10"
+lopdf = { version = "0.48", default-features = false }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

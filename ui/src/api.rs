@@ -7,6 +7,7 @@ use gpui::{App, Context, Global, Task};
 pub use ps_core::fleet::Order;
 use ps_core::shot::text::Word;
 use serde_json::{Map, Value};
+use std::path::Path;
 use std::sync::Arc;
 use tiny_skia::Pixmap;
 
@@ -76,6 +77,10 @@ pub trait Backend: Send + Sync + 'static {
     /// 自動で保存したファイル。
     fn discard(&self, copied: Option<u32>, file: Option<&str>) -> Res<()>;
     fn open_folder(&self, which: Folder) -> Res<()>;
+    /// 印を押した PDF を、元の PDF（from）の隣に別の名前で保存する（隣に置けなければ、電子印の保存先に）。→ 保存したファイルの場所
+    fn save_pdf(&self, from: &Path, body: Vec<u8>) -> Res<String>;
+    /// 保存したファイルの場所を、OS のフォルダの窓で見せる（Windows では、そのファイルを選んだ形で）。
+    fn reveal(&self, file: &Path) -> Res<()>;
     /// 画面を撮る（この窓を隠し、delay 秒待ってから写す）。撮れた物は窓が `MainView::take_shot` へ渡す。
     fn capture(&self, take: Take, delay: u64) -> Res<()>;
     /// ショートカットキーを休ませる（設定で新しい組み合わせを打つ間、押したキーが撮影に取られないように）。

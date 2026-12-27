@@ -64,6 +64,20 @@ pub fn thumb(s: &Settings, side: u32, flat: u32) -> Option<Arc<RenderImage>> {
     to_image(compose(&pm, side, Ground::Flat(flat)), side, side)
 }
 
+/// 印を side（px）で描く。小さいときは、大きく描いて縮める（そのまま描くと、輪や字がかすれで途切れて見える）。
+pub fn stamp_at(s: &Settings, side: u32) -> Pixmap {
+    let side = side.max(1);
+    let big = side * 400u32.div_ceil(side);
+    let pm = render(s, big, Opts::default(), None);
+    ps_core::shot::shrink(&pm, ps_core::shot::Area { x: 0, y: 0, w: big as i32, h: big as i32 }, side, side)
+}
+
+/// 地の透けた絵を、そのまま GPUI の絵にする。
+pub fn clear(pm: &Pixmap) -> Option<Arc<RenderImage>> {
+    let bgra = pm.pixels().iter().map(|p| p.demultiply()).flat_map(|c| [c.blue(), c.green(), c.red(), c.alpha()]).collect();
+    to_image(bgra, pm.width(), pm.height())
+}
+
 /// ものさしの絵（白地・不透明）。
 pub fn ruler(dpi: u32) -> Option<Arc<RenderImage>> {
     opaque(&ps_core::ruler::draw_ruler(dpi))

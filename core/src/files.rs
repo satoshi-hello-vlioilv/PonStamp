@@ -51,8 +51,13 @@ pub fn png_names(folder: &Path) -> Vec<String> {
 
 /// 保存する → 置いた場所。
 pub fn save(folder: &Path, name: &str, body: &[u8]) -> Result<PathBuf, String> {
+    save_as(folder, name, "png", body)
+}
+
+/// 種類（拡張子）を決めて保存する → 置いた場所。
+pub fn save_as(folder: &Path, name: &str, ext: &str, body: &[u8]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(folder).map_err(|e| format!("保存先のフォルダを作れません（{}）: {e}", folder.display()))?;
-    let path = unique_path(folder, &safe_name(name), "png");
+    let path = unique_path(folder, &safe_name(name), ext);
     write_atomic(&path, body)?;
     Ok(path)
 }

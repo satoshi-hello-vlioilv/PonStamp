@@ -7,9 +7,9 @@ use crate::capture::{CaptureView, Event};
 use crate::icons::{icon, Ic};
 use crate::imaging;
 use crate::theme::{fs, pal, u};
-use crate::widgets::{btn_primary_small, btn_small, hint, seg, seg_btn, switch, tip};
+use crate::widgets::{btn_primary_if, btn_small, hint, seg, seg_btn, switch, tip};
 use gpui::prelude::*;
-use gpui::{div, img, px, rgb, AnyElement, Context, Entity, FontWeight, ObjectFit, RenderImage, Window};
+use gpui::{div, img, px, rgb, AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Stateful, Window};
 use ps_core::shot::sheet::{Lay, Sheet};
 use ps_core::shot::{shrink, Area, Doc};
 use std::sync::Arc;
@@ -28,6 +28,25 @@ pub(crate) struct Merge {
     made_for: Option<Want>,
     /// 1 枚にしている途中
     busy: bool,
+}
+
+/// つかんでいる札（画像の番号）と、指に付いてくる絵。
+struct Held(u64);
+struct Ghost(Option<Arc<RenderImage>>);
+
+impl Render for Ghost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(u(92.))
+            .h(u(50.))
+            .rounded(u(6.))
+            .overflow_hidden()
+            .border_2()
+            .border_color(rgb(pal::FOCUS))
+            .bg(rgb(pal::PANEL))
+            .opacity(0.85)
+            .when_some(self.0.clone(), |d, im| d.child(img(im).size_full().object_fit(ObjectFit::Contain)))
+    }
 }
 
 /// 選んだ画像を並べて 1 枚に（表示倍率は、いちばん大きい物に合わせる）。
@@ -84,6 +103,30 @@ impl CaptureView {
             m.picked.swap(i, k);
             cx.notify();
         }
+    }
+
+    /// 並べる順で、id を to の所へ置く（選んでいなければ選ぶ）。
+    pub(crate) fn merge_put(&mut self, id: u64, to: u64, cx: &mut Context<Self>) {
+        let Some(m) = self.merge.as_mut().filter(|_| id != to) else { return };
+        let Some(k) = m.picked.iter().position(|p| *p == to) else { return };
+        m.picked.retain(|p| *p != id);
+        m.picked.insert(k.min(m.picked.len()), id);
+        cx.notify();
+    }
+
+    /// 札を、つかんで並べ替えられるようにする。
+    pub(crate) fn movable(&self, view: &Entity<Self>, tile: Stateful<Div>, id: u64) -> Stateful<Div> {
+        let (v, thumb) = (view.clone(), self.position(id).and_then(|i| self.shots[i].thumb.clone()));
+        // 外した札は順番を持たないので、落とし先にしない（青い枠も付けない）
+        let picked = self.merge.as_ref().is_some_and(|m| m.picked.contains(&id));
+        tile.on_drag(Held(id), move |_, _, _, cx| {
+            let thumb = thumb.clone();
+            cx.new(|_| Ghost(thumb))
+        })
+        .when(picked, |d| {
+            d.drag_over::<Held>(|s, _, _, _| s.border_color(rgb(pal::FOCUS)))
+                .on_drop(move |held: &Held, _, cx| v.update(cx, |v, cx| v.merge_put(held.0, id, cx)))
+        })
     }
 
     pub(crate) fn merge_set(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
@@ -187,10 +230,19 @@ impl CaptureView {
             .on_click(cx.listener(move |this, _, _, cx| this.merge_set(Sheet { numbers: !sheet.numbers, ..sheet }, cx)))
             .child(switch("mergeNumbersSwitch", sheet.numbers, true))
             .child("番号を振る");
-        let done =
-            btn_primary_small("btnMergeDone", if m.busy { "まとめています…".to_string() } else { format!("{n} 枚を 1 枚にしてコピー") })
-                .tooltip(tip("元の画像は、そのまま残ります"))
-                .when(!ready, |d| d.opacity(0.45));
+        let done = btn_primary_if(
+            ready,
+            "btnMergeDone",
+            match n {
+                _ if m.busy => "まとめています…".to_string(),
+                0 | 1 => "2 枚以上選んでください".to_string(),
+                _ => format!("{n} 枚を 1 枚にしてコピー"),
+            },
+        )
+        .px(u(12.))
+        .py(u(5.))
+        .text_size(u(fs::SM))
+        .tooltip(tip("元の画像は、そのまま残ります"));
         Some(
             div()
                 .flex()
@@ -293,7 +345,7 @@ impl CaptureView {
         let (v, on) = (view.clone(), m.picked.is_empty());
         let all = btn_small("btnMergeAll", if on { "すべて選ぶ" } else { "すべて外す" })
             .on_click(move |_, _, cx| v.update(cx, |v, cx| v.merge_all(on, cx)));
-        Some((hint("押して選ぶ・外す").child("← → で並べる順").into_any_element(), all.into_any_element()))
+        Some((hint("押して選ぶ・外す").child("← → かドラッグで順番").into_any_element(), all.into_any_element()))
     }
 
     /// まとめ始めるボタン（2 枚から）。

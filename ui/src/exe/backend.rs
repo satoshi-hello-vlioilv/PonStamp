@@ -32,8 +32,26 @@ impl Real {
 pub fn open_folder(ctx: &Ctx, which: Folder) -> Result<(), String> {
     let dir = ctx.folder(which);
     std::fs::create_dir_all(&dir).map_err(|e| format!("保存先のフォルダを作れません（{}）: {e}", dir.display()))?;
-    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
-    std::process::Command::new(opener).arg(&dir).spawn().map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", dir.display()))
+    explore(&dir)
+}
+
+/// フォルダの窓を開く。ファイルを渡すと、そのファイルを選んだ形で（Windows の外では、入っているフォルダを開くだけ）。
+fn explore(at: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let run = {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("explorer");
+        // explorer は「/select,"場所"」の形だけを読む（引用符を付ける所を自分で決める。ファイルの名前に " は使えない）
+        if at.is_file() {
+            c.raw_arg(format!("/select,\"{}\"", at.display()));
+        } else {
+            c.arg(at);
+        }
+        c.spawn()
+    };
+    #[cfg(not(windows))]
+    let run = std::process::Command::new("xdg-open").arg(if at.is_file() { at.parent().unwrap_or(at) } else { at }).spawn();
+    run.map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", at.display()))
 }
 
 fn now() -> chrono::NaiveDateTime {
@@ -152,6 +170,23 @@ impl Backend for Real {
         let png = pngx::with_dpi(&png, dpi)?;
         let dib = pngx::dibv5(&pngx::decode(&png)?, dpi);
         clip::put(&png, &dib)
+    }
+
+    fn save_pdf(&self, from: &Path, body: Vec<u8>) -> Res<String> {
+        let name = format!("{}_印", from.file_stem().unwrap_or_default().to_string_lossy());
+        let beside = from.parent().map(|dir| files::save_as(dir, &name, "pdf", &body));
+        // 書き込めない所（添付を開いた一時の場所・見るだけの共有）にある PDF は、電子印の保存先に置く
+        let put = beside
+            .unwrap_or_else(|| Err(String::new()))
+            .or_else(|_| files::save_as(&self.ctx.folder(Folder::Stamp), &name, "pdf", &body))?;
+        Ok(put.display().to_string())
+    }
+
+    fn reveal(&self, file: &Path) -> Res<()> {
+        if !file.is_file() {
+            return Err(format!("ファイルがありません（{}）", file.display()));
+        }
+        explore(file)
     }
 
     fn open_folder(&self, which: Folder) -> Res<()> {

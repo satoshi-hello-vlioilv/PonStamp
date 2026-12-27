@@ -13,6 +13,7 @@ use ps_core::shot::{Area, Screen};
 use ps_core::stamp::FontBook;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tiny_skia::{FillRule, Paint, Pixmap, Rect, Transform};
 
@@ -205,6 +206,14 @@ impl Backend for Demo {
         let name = name.map_or_else(|| self.next_name(), |n| Ok(n.into()))?;
         self.files.lock().unwrap().push(name.clone());
         Ok(format!("{}\\{name}.png", self.state.lock().unwrap()[to.key()].as_str().unwrap_or("")))
+    }
+    fn save_pdf(&self, from: &Path, _body: Vec<u8>) -> Res<String> {
+        let name = format!("{}_印", from.file_stem().unwrap_or_default().to_string_lossy());
+        self.files.lock().unwrap().push(name.clone());
+        Ok(from.with_file_name(format!("{name}.pdf")).display().to_string())
+    }
+    fn reveal(&self, _file: &Path) -> Res<()> {
+        Ok(())
     }
     fn next_name(&self) -> Res<String> {
         let rule = Rule::of(self.state.lock().unwrap()["captureName"].as_str().unwrap_or(""));

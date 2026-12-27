@@ -63,6 +63,19 @@ pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Statefu
         .hover(|s| s.bg(rgb(pal::ACCENT_HOVER)))
 }
 
+/// 主のボタン。まだ押せないとき（ready = false）は、灰の地に読める字で、何が要るかを言う場所にする（薄めると、その言葉が読めない）。
+pub fn btn_primary_if(ready: bool, id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    if ready {
+        return btn_primary(id, label);
+    }
+    btn_base(id, label)
+        .bg(rgb(pal::CHIP))
+        .border_color(rgb(pal::CHIP_LINE))
+        .text_color(rgb(pal::MUTED))
+        .font_weight(FontWeight::BOLD)
+        .cursor_default()
+}
+
 /// 主の小さいボタン。
 pub fn btn_primary_small(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     small(btn_primary(id, label))

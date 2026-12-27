@@ -66,8 +66,14 @@ impl MainView {
             .child(self.take_row(Take::Repeat, cx))
             .when(any_key, |d| d.child(hint("ほかのアプリを使っている間も、このキーで撮れます").text_size(u(fs::SM))));
         let stamps = self.stamp_tiles(4, tile, cx);
-        let stamp =
-            panel().flex_1().min_w_0().gap(u(16.)).child(self.stamp_head()).child(div().flex_1().child(stamps)).child(self.stamp_row(cx));
+        let stamp = panel()
+            .flex_1()
+            .min_w_0()
+            .gap(u(16.))
+            .child(self.stamp_head())
+            .child(div().flex_1().child(stamps))
+            .child(self.stamp_row(cx))
+            .child(self.press_row(cx));
         let recent = self.recent(w.min(room) - 102.0, shot, cx); // 外と面の余白・線を除いた幅
         div().id("home").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().child(
             // 上下は中央（下の余白を厚くして、目が先に行く上寄りに置く）
@@ -170,7 +176,20 @@ impl MainView {
             div().flex().items_center().gap(u(10.)).child(icon(Ic::Pencil, 18.0, pal::ACCENT)).child("印を作る・直す"),
             div().text_color(rgb(pal::MUTED)).child("›"),
         )
-        .on_click(cx.listener(|this, _, window, cx| this.go(Page::Stamp, window, cx)))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.pressing = false;
+            this.go(Page::Stamp, window, cx)
+        }))
+    }
+
+    /// PDF に印を押す画面への入口。
+    fn press_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        action_row(
+            "homePress".into(),
+            div().flex().items_center().gap(u(10.)).child(icon(Ic::FileText, 18.0, pal::ACCENT)).child("PDF に印を押す"),
+            div().text_color(rgb(pal::MUTED)).child("›"),
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.go_press(window, cx)))
     }
 
     /// 撮った画像（押すと書き込みの画面で開く）。width に入る分だけ並べ、残りの枚数を言う。まだ無ければ、ここに並ぶことを言う。

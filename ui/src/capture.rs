@@ -85,11 +85,14 @@ struct Move {
     under: Arc<Pixmap>,
 }
 
-/// 印の道具で選べる印。
+/// 印の道具（と PDF に押す画面）で選べる印。
+#[derive(Clone)]
 pub(crate) struct StampPick {
     pub name: String,
     pub s: Settings,
     pub thumb: Option<Arc<RenderImage>>,
+    /// 地の透けた絵（選んだ札の色の上にも置ける）
+    pub clear: Option<Arc<RenderImage>>,
 }
 
 pub struct CaptureView {
@@ -216,12 +219,16 @@ impl CaptureView {
         let at = chrono::Local::now().format("%H:%M").to_string();
         self.shots
             .insert(0, Shot { id: self.last_id, doc, thumb: thumb.clone(), at, saved: false, auto: Auto::default(), text: Read::Not });
-        for s in self.shots.drain(KEEP.min(self.shots.len())..) {
-            self.old.extend(s.thumb);
-        }
         self.cur = 0;
         cx.notify();
         thumb
+    }
+
+    /// 覚えておく枚数を超えた、古い物を手放す（撮ったときだけ。まとめた物のためには、元の画像を手放さない）。
+    pub(crate) fn trim(&mut self) {
+        for s in self.shots.drain(KEEP.min(self.shots.len())..) {
+            self.old.extend(s.thumb);
+        }
     }
 
     pub(crate) fn open(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -930,7 +937,9 @@ impl CaptureView {
                 self.strip_order().into_iter().map(|i| {
                     let v = view.clone();
                     let (id, order) = (self.shots[i].id, self.merge_order(self.shots[i].id));
-                    self.thumb_tile(view, i, (92.0, 50.0), order.map_or(i == self.cur, |n| n > 0)).on_click(move |_, _, cx| {
+                    let tile = self.thumb_tile(view, i, (92.0, 50.0), order.map_or(i == self.cur, |n| n > 0));
+                    let tile = if order.is_some() { self.movable(view, tile, id) } else { tile };
+                    tile.on_click(move |_, _, cx| {
                         v.update(cx, |v, cx| if order.is_some() { v.merge_toggle(id, cx) } else { v.open(i, cx) })
                     })
                 }),
@@ -1282,6 +1291,19 @@ mod tests {
         cx.run_until_parked();
         let (ids, open, _) = state(&mut cx);
         assert_eq!((ids, open), (vec![5, 4, 3, 2, 1], Some(5)));
+        // 覚えておく枚数いっぱいでも、まとめたために元の画像が消えることはない
+        take(&mut cx, 3);
+        on(&mut cx, |me, cx| {
+            me.capture.update(cx, |v, cx| {
+                v.merge_start(cx);
+                v.merge_put(8, 1, cx);
+                assert_eq!(v.merge.as_ref().unwrap().picked, [8, 1, 2, 3, 4, 5, 6, 7], "ドラッグで、落とした所へ");
+                v.merge_done(cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(state(&mut cx).0, [9, 8, 7, 6, 5, 4, 3, 2, 1]);
+        on(&mut cx, |me, cx| me.capture.update(cx, |v, cx| v.open(4, cx)));
         let size = on(&mut cx, |me, cx| {
             let v = me.capture.read(cx);
             assert!(v.merge.is_none(), "まとめ終えたら、書き込みの画面に戻る");
