@@ -218,10 +218,19 @@ pub fn start(ctx: Arc<Ctx>, cx: &mut App) {
             second.is_ok() && veiled && took < Duration::from_secs(3),
             format!("{took:?}"),
         );
+        // 押しただけでは撮らず、選んだ所で「撮る」を待つ。Enter（「撮る」と同じ）で撮れる
         cx.background_executor().timer(Duration::from_millis(500)).await;
-        cx.update(|cx| crate::snap::type_on_veil("f", cx));
+        cx.update(crate::snap::click_on_veil);
+        cx.background_executor().timer(Duration::from_millis(500)).await;
+        let held = cx.update(|cx| crate::snap::held_on_veil(cx));
+        let waiting = cx.update(|cx| on_main(cx, |me, cx| me.shot_count(cx))) == Some(2);
+        cx.update(|cx| crate::snap::type_on_veil("enter", cx));
         let shots = wait_shots(cx, 3).await;
-        run.check("Windows のキーから撮れる", shots == 3, format!("{shots} 枚"));
+        run.check(
+            "窓を押すと選んだまま待ち、Enter で撮れる",
+            held.is_some() && waiting && shots == 3,
+            format!("選んだ所 {held:?}・待つ {waiting}・{shots} 枚"),
+        );
         // 5d. 並びから 1 枚を消し、元に戻す
         cx.update(|cx| on_main(cx, |me, cx| me.remove_open_shot(cx)));
         let (text, _) = wait_toast(cx, |t| t.contains("消しました")).await;

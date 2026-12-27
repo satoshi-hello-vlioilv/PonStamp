@@ -1,8 +1,18 @@
 {
   "_about": "版と更新履歴（1 か所の定義）。配る物（app/・core/・ui/）を変えたら version を上げ、changelog の先頭に 1 件足し、cargo tools release --release で release を書く（手で書かない）。tools/src/release.rs の試験が、版を上げずに中身を変えたのを止める。ui/Cargo.toml の version もこの版にそろえる。",
-  "version": "2.8.1",
-  "release": {"version": "2.8.1", "digest": "ca873dbdbcdbfb49"},
+  "version": "2.9.0",
+  "release": {"version": "2.9.0", "digest": "f473f80f20c855be"},
   "changelog": [
+    {
+      "version": "2.9.0",
+      "date": "2026-12-27",
+      "notes": [
+        "撮る所を選ぶと、そのすぐそばに「撮る」ボタンが出るようにしました。押すまでは撮らないので、選んだ所を確かめてから撮れます（Enter でも同じ）",
+        "撮る前に、枠の端をつかんで大きさを直せます。ほかの所を押せば、選び直せます",
+        "撮る所を選ぶ画面の「画面全体を撮る」「やめる」も、ボタンで押せるようにしました（F・Esc も今までどおり）",
+        "急ぐときは、窓をダブルクリックするとすぐ撮れます"
+      ]
+    },
     {
       "version": "2.8.1",
       "date": "2026-12-27",

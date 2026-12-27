@@ -10,7 +10,7 @@ use ps_core::shot::{Area, Screen};
 use ps_ui::api::{Folder, Take};
 use ps_ui::card::{Card, CardAct, CARD};
 use ps_ui::on_main;
-use ps_ui::overlay::Overlay;
+use ps_ui::overlay::{Overlay, Turn};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -92,6 +92,7 @@ pub fn grabbed(win: AnyWindowHandle, take: Take, inside: bool, screens: Result<V
 fn veil(win: AnyWindowHandle, inside: bool, screens: Vec<Screen>, cx: &mut App) {
     let displays = cx.displays();
     let mut opened = 0;
+    let turn = Turn::default();
     // 指のある画面（先頭）を最後に開き、キー（Esc・F）を受けさせる
     for s in screens.into_iter().rev() {
         let k = s.scale;
@@ -101,7 +102,7 @@ fn veil(win: AnyWindowHandle, inside: bool, screens: Vec<Screen>, cx: &mut App) 
         };
         let place = s.area().moved(s.x, s.y);
         let display_id = displays.iter().find(|d| d.bounds().contains(&at.center())).map(|d| d.id());
-        let screen = Arc::new(s);
+        let (screen, turn) = (Arc::new(s), turn.clone());
         let opts = WindowOptions {
             titlebar: None,
             window_bounds: Some(WindowBounds::Windowed(at)),
@@ -124,7 +125,7 @@ fn veil(win: AnyWindowHandle, inside: bool, screens: Vec<Screen>, cx: &mut App) 
                         None => end(win, inside, None, cx),
                     });
                 };
-                Overlay::new(screen, done, window, cx)
+                Overlay::new(screen, turn, done, window, cx)
             })
         });
         opened += 1;
@@ -163,6 +164,24 @@ pub fn veil_sizes(cx: &mut App) -> Vec<((i32, i32), (i32, i32))> {
         Some((real.ok()?, (a.w, a.h)))
     });
     sizes.collect()
+}
+
+/// 自己診断: いちばん手前の幕の真ん中を、マウスで押して離す。
+pub fn click_on_veil(cx: &mut App) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let Some((h, _)) = VEILS.with(|v| v.borrow().last().copied()) else { return };
+    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::default(), 1);
+    let _ = cx.update_window(h, |_, w, cx| {
+        let position = gpui::Point::from(w.viewport_size()).map(|v| v / 2.);
+        w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false }), cx);
+        w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count }), cx);
+    });
+}
+
+/// 自己診断: いちばん手前の幕で、選んで「撮る」を待っている所。
+pub fn held_on_veil(cx: &App) -> Option<Area> {
+    let (h, _) = VEILS.with(|v| v.borrow().last().copied())?;
+    h.downcast::<Overlay>()?.read(cx).ok()?.held()
 }
 
 /// 自己診断: いちばん手前の幕で、キーを打つ。

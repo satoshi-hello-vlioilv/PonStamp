@@ -46,6 +46,9 @@ pub mod pal {
     pub const TOAST: u32 = 0x1d2330;
     pub const TOAST_ERR: u32 = 0x8a1c22;
     pub const TOAST_LINE: u32 = 0xaab1bf;
+    // 幕の帯のふち・帯のボタンに指を載せた色
+    pub const TOAST_EDGE: u32 = 0xffffff40;
+    pub const TOAST_HOVER: u32 = 0xffffff22;
     // 透けた色（重ねて出す窓の後ろの幕・切り替えの札に指を乗せた地）
     pub const VEIL: u32 = 0x1d233066;
     pub const SEG_HOVER: u32 = 0xffffff88;
