@@ -95,7 +95,20 @@ pub const NAMES: &[&str] = &[
 ];
 
 /// 窓とは別に出す物の場面（撮る所を選ぶ幕・引いている途中・撮り終えた知らせの札）。
-pub const SEPARATE: &[&str] = &["overlay", "overlay-drag", "card", "card-auto", "card-gone", "card-auto-gone", "pin", "pin-small"];
+pub const SEPARATE: &[&str] = &[
+    "overlay",
+    "overlay-drag",
+    "overlay-held",
+    "overlay-held-area",
+    "overlay-held-corner",
+    "overlay-held-all",
+    "card",
+    "card-auto",
+    "card-gone",
+    "card-auto-gone",
+    "pin",
+    "pin-small",
+];
 
 /// 決まった大きさの窓で撮る場面の、窓の大きさ（無ければ、撮る大きさのまま）。
 pub fn fixed(name: &str) -> Option<(f32, f32)> {
@@ -241,10 +254,16 @@ pub fn separate(name: &str, window: &mut Window, cx: &mut App) -> Entity<gpui_co
         })
         .into()
     } else {
+        let (w, h) = (screen.image.width() as i32, screen.image.height() as i32);
         cx.new(|cx| {
-            let mut o = Overlay::new(Arc::new(screen), |_, _, _| {}, window, cx);
-            if name == "overlay-drag" {
-                o.drag((200, 260), (900, 520));
+            let mut o = Overlay::new(Arc::new(screen), Default::default(), |_, _, _| {}, window, cx);
+            match name {
+                "overlay-drag" => o.drag((200, 260), (900, 520)),
+                "overlay-held" => o.hold((w * 3 / 4, h / 2), (w * 3 / 4, h / 2)),
+                "overlay-held-area" => o.hold((200, 260), (900, 520)),
+                "overlay-held-corner" => o.hold((w - 320, h - 170), (w - 12, h - 12)),
+                "overlay-held-all" => o.hold((w - 4, h - 4), (w - 4, h - 4)),
+                _ => {}
             }
             o
         })

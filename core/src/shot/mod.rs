@@ -50,6 +50,18 @@ impl Area {
         Area { x: self.x + dx, y: self.y + dy, ..self }
     }
 
+    /// 端か角を p まで引いた四角（side: 横・縦の向き。-1 は左・上、1 は右・下、0 は動かさない）。反対側を越えて引いてもよい。
+    pub fn pulled(self, side: (i32, i32), p: (i32, i32)) -> Area {
+        let ends = |side: i32, from: i32, len: i32, to: i32| match side {
+            0 => (from, from + len),
+            s if s < 0 => (to, from + len),
+            _ => (from, to),
+        };
+        let ((x0, x1), (y0, y1)) = (ends(side.0, self.x, self.w, p.0), ends(side.1, self.y, self.h, p.1));
+        let a = Area::between((x0, y0), (x1, y1));
+        Area { w: a.w.max(1), h: a.h.max(1), ..a }
+    }
+
     /// 画像の全体。
     pub fn of(pm: &Pixmap) -> Area {
         Area { x: 0, y: 0, w: pm.width() as i32, h: pm.height() as i32 }
@@ -81,12 +93,18 @@ impl Screen {
         self.windows.iter().copied().find(|w| w.contains(p)).unwrap_or(self.area())
     }
 
+    /// 引きずらずに、押しただけか。
+    pub fn is_click(press: (i32, i32), now: (i32, i32)) -> bool {
+        let a = Area::between(press, now);
+        a.w < CLICK_SLOP && a.h < CLICK_SLOP
+    }
+
     /// 押した所と今の所から、切り取る四角を決める: 引きずれば範囲、押しただけならその点の窓。
     pub fn pick(&self, press: (i32, i32), now: (i32, i32)) -> Area {
-        let a = Area::between(press, now);
-        if a.w < CLICK_SLOP && a.h < CLICK_SLOP {
+        if Self::is_click(press, now) {
             return self.window_at(press);
         }
+        let a = Area::between(press, now);
         Area { w: a.w.max(1), h: a.h.max(1), ..a }.clip(self.area()).unwrap_or(self.area())
     }
 
@@ -197,6 +215,16 @@ mod tests {
         assert_eq!(s.pick((60, 50), (20, 30)), Area { x: 20, y: 30, w: 40, h: 20 }, "どの向きに引いてもよい");
         assert_eq!(s.pick((190, 90), (900, 900)), Area { x: 190, y: 90, w: 10, h: 10 }, "画面の外は切る");
         assert_eq!(s.pick((10, 10), (60, 10)).h, 1, "真横に引いても 1 画素は残る");
+    }
+
+    #[test]
+    fn an_edge_is_pulled_to_the_point() {
+        let a = Area { x: 10, y: 20, w: 40, h: 30 };
+        assert_eq!(a.pulled((1, 0), (70, 5)), Area { w: 60, ..a }, "右の端は横だけ動く");
+        assert_eq!(a.pulled((0, -1), (0, 10)), Area { y: 10, h: 40, ..a }, "上の端は縦だけ動く");
+        assert_eq!(a.pulled((-1, 1), (0, 60)), Area { x: 0, y: 20, w: 50, h: 40 }, "角は両方動く");
+        assert_eq!(a.pulled((1, 0), (0, 0)), Area { x: 0, y: 20, w: 10, h: 30 }, "反対側を越えて引ける");
+        assert_eq!(a.pulled((1, 0), (10, 0)).w, 1, "つぶしても 1 画素は残る");
     }
 
     #[test]
