@@ -153,7 +153,7 @@ impl Fleet {
             Some(d) if d.version == version => {
                 if ready && Instant::now() >= d.at {
                     crate::locate::log(&format!("FLEET 更新の指示で、版 {version} で開き直します"));
-                    send(Cmd::OrderedUpdate);
+                    send(Cmd::Restart);
                 }
             }
             _ => {

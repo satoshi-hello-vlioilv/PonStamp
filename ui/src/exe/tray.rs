@@ -162,10 +162,7 @@ mod imp {
                 };
                 vec![Cmd::Toast(said), Cmd::Refresh]
             }
-            "update" => match crate::relaunch(ctx) {
-                Ok(()) => vec![],
-                Err(e) => vec![Cmd::Toast(e)],
-            },
+            "update" => vec![Cmd::Restart],
             "quit" => vec![Cmd::Quit],
             other if other.starts_with("take:") => {
                 if let Some(t) = other.strip_prefix("take:").and_then(Take::of_key) {

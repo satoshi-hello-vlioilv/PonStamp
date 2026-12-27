@@ -84,8 +84,8 @@ pub enum Cmd {
     Update(Value),
     /// 自分の権限・受けている指示が変わった
     Me,
-    /// 管理者の更新の指示の時間が来た: 保存していない画像を保存してから開き直す
-    OrderedUpdate,
+    /// 新しい版で開き直す（管理者の指示の時間が来た・通知領域のメニュー）。保存していない物は先に保存し、できなければ開き直さずに言う
+    Restart,
     /// 通知領域のメニューを作り直す・設定を画面で読み直す
     Refresh,
 }
@@ -546,12 +546,13 @@ async fn watch(win: gpui::AnyWindowHandle, ctx: Arc<Ctx>, rx: Receiver<Cmd>, cx:
                             t.refresh(&ctx);
                         }
                     }
-                    Cmd::OrderedUpdate => {
+                    Cmd::Restart => {
                         // 撮っている途中なら、次の見回りに回す
                         if !snap::busy() {
-                            on_main(cx, |me, cx| me.save_unsaved(cx));
-                            if let Err(e) = relaunch(&ctx) {
-                                log(&format!("FLEET {e}"));
+                            let saved = on_main(cx, |me, cx| me.save_unsaved(cx)).unwrap_or(Ok(()));
+                            if let Err(e) = saved.and_then(|()| relaunch(&ctx)) {
+                                log(&format!("UPDATE 開き直せませんでした: {e}"));
+                                toast::show(cx, &e);
                             }
                         }
                     }

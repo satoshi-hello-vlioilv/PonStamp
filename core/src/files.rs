@@ -40,10 +40,24 @@ fn unique_path(folder: &Path, base: &str, ext: &str) -> PathBuf {
     (2..).map(|i| folder.join(format!("{base}_{i}.{ext}"))).find(|p| !p.exists()).expect("番号は尽きない")
 }
 
+/// folder にある PNG の名前（拡張子なし。フォルダが無ければ空）。
+pub fn png_names(folder: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    files
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+        .collect()
+}
+
 /// 保存する → 置いた場所。
 pub fn save(folder: &Path, name: &str, body: &[u8]) -> Result<PathBuf, String> {
+    save_as(folder, name, "png", body)
+}
+
+/// 種類（拡張子）を決めて保存する → 置いた場所。
+pub fn save_as(folder: &Path, name: &str, ext: &str, body: &[u8]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(folder).map_err(|e| format!("保存先のフォルダを作れません（{}）: {e}", folder.display()))?;
-    let path = unique_path(folder, &safe_name(name), "png");
+    let path = unique_path(folder, &safe_name(name), ext);
     write_atomic(&path, body)?;
     Ok(path)
 }

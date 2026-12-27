@@ -6,23 +6,27 @@
 
 use crate::admin::{self, AdminView, Tab};
 use crate::api::{api, run, strings, Backend, Folder, Res, Take};
-use crate::capture::{self, CaptureView, StampPick};
+use crate::capture::{self, Auto, CaptureView, StampPick};
 use crate::icons::{icon, Ic};
 use crate::imaging::{self, Ground};
+use crate::pin::{self, PinAct};
+use crate::press::{self, PressView};
 use crate::settings::ver_text;
+use crate::settings::{first_path, pick_one};
 use crate::theme::{self, fs, pal, u};
-use crate::widgets::{btn_primary_small, btn_quiet, btn_small, seg, seg_btn, tip};
+use crate::widgets::{btn_primary_small, btn_quiet, btn_small, seg, seg_btn, tip, toast_box};
 use gpui::prelude::*;
 use gpui::Focusable;
 use gpui::{
-    div, img, rgb, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent, RenderImage,
-    Task, Window,
+    div, img, rgb, AnyElement, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Image, ImageFormat, IntoElement,
+    KeyDownEvent, RenderImage, Task, Window,
 };
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use ps_core::brand::brand;
 use ps_core::presets::{self, Preset};
+use ps_core::shot::Doc;
 use ps_core::stamp::settings::FONT_CANDIDATES;
 use ps_core::stamp::{export_png, FontBook, Kind, Settings};
 use serde_json::{json, Map, Value};
@@ -39,7 +43,7 @@ pub const MIN_VIEW: (f32, f32) = (900.0, 620.0);
 const ZOOM_CAPPED: &str = "この窓の大きさでは、これより大きくできません（窓を広げると大きくできます）";
 
 /// 画面（見出しの帯で切り替える）。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Home,
     Stamp,
@@ -68,15 +72,47 @@ pub enum Dialog {
     Name,
 }
 
-/// 元に戻すための控え（登録した印の並び・呼び出した印・その控え）。
+/// 知らせの「元に戻す」で戻す物。
 #[derive(Clone)]
-pub struct Undo {
-    list: Vec<Preset>,
-    loaded: Option<usize>,
-    base: Option<Settings>,
+pub enum Undo {
+    /// 登録した印の並び・呼び出した印・その控え
+    Presets { list: Vec<Preset>, loaded: Option<usize>, base: Option<Box<Settings>> },
+    /// 並びから消した、撮った画像の枚数（控えは `CaptureView` が持つ）
+    Shots(usize),
+    /// 前に開いていた PDF と、押した印（控えは `PressView` が持つ）
+    Paper,
 }
 
-/// 右下の知らせ。
+/// 元に戻せる知らせの段。ほかの知らせ（後から届く「コピーしました」など）に消されないよう、段を分けて上に積む。
+const UNDOABLE: usize = 1;
+
+/// 字をコピーした知らせ（n: 字の数）。
+pub(crate) fn copied_text(n: usize) -> String {
+    match n {
+        0 => "そこには読み取れた文字がありません".into(),
+        _ => format!("文字をコピーしました（{n} 字）。このまま Ctrl+V で貼れます"),
+    }
+}
+
+/// 保存した知らせの字。フォルダの名とファイルの名だけを言う（全体の道は長く、知らせに収まらない。開くのは「保存フォルダ」）。
+pub(crate) fn saved_text(path: &str) -> String {
+    let mut names = path.rsplit(['\\', '/']);
+    let (file, folder) = (names.next().unwrap_or_default(), names.next().unwrap_or_default());
+    format!("「{folder}」フォルダに保存しました：{file}")
+}
+
+/// 知らせを出す所。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastPlace {
+    /// 画面の右下に重ねる
+    Corner,
+    /// 撮った画像の並びの中
+    Shots,
+    /// 画面キャプチャの、道具の決め事の行（コピー・保存のボタンのすぐ下）
+    Tools,
+}
+
+/// 知らせ。
 pub struct Toast {
     pub text: String,
     pub err: bool,
@@ -88,6 +124,9 @@ pub struct MainView {
     pub(crate) page: Page,
     pub(crate) capture: Entity<CaptureView>,
     pub admin: Entity<AdminView>,
+    /// PDF に印を押す画面と、電子印の画面でそれを開いているか
+    pub press: Entity<PressView>,
+    pub(crate) pressing: bool,
     /// 更新の指示で開き直す時刻と、残りを描き直す係
     pub(crate) order_due: Option<Instant>,
     pub(crate) order_task: Option<Task<()>>,
@@ -111,8 +150,9 @@ pub struct MainView {
     pub(crate) font_open: bool,
     pub(crate) more_open: bool,
     pub(crate) renaming: Option<usize>,
-    pub(crate) toast: Option<Toast>,
-    toast_task: Option<Task<()>>,
+    /// 知らせ（0: ふつう・`UNDOABLE`: 元に戻せる物）と、消す係
+    pub(crate) toasts: [Option<Toast>; 2],
+    toast_tasks: [Option<Task<()>>; 2],
     pub(crate) hidden_notes: HashSet<String>,
     /// 書式を自分で書く箱を出しているか（決まった形に無いときも出す）
     pub own_date: bool,
@@ -126,6 +166,10 @@ pub struct MainView {
     pub(crate) in_size: Entity<InputState>,
     pub(crate) in_pname: Entity<InputState>,
     pub(crate) in_out: Entity<InputState>,
+    /// 撮った画像の名前の、先頭の字
+    pub(crate) in_head: Entity<InputState>,
+    /// 次に保存する画像の名前（設定の見本）
+    pub(crate) next_name: String,
     pub(crate) in_capture: Entity<InputState>,
     pub(crate) in_source: Entity<InputState>,
     pub(crate) in_color: Entity<ColorPickerState>,
@@ -165,6 +209,14 @@ pub(crate) const SL_BORDER: usize = 2;
 pub(crate) const SL_BOLD: usize = 3;
 pub(crate) const SL_KASURE: usize = 4;
 pub(crate) const SL_TILT: usize = 5;
+
+/// 撮った 1 枚について、右下の札が見せる・使う物。
+pub struct Taken {
+    pub id: u64,
+    pub thumb: Option<Arc<RenderImage>>,
+    /// 自動で保存するか
+    pub saving: bool,
+}
 
 /// 窓が置かなかった画像（ほかの OS）を、画面の仕組みでクリップボードへ置く。
 fn put_on_clipboard(left: Option<Vec<u8>>, cx: &mut gpui::App) {
@@ -238,6 +290,8 @@ impl MainView {
             page: Page::Home,
             capture: cx.new(|cx| CaptureView::new(window, cx)),
             admin: cx.new(|cx| AdminView::new(window, cx)),
+            press: cx.new(|_| PressView::default()),
+            pressing: false,
             order_due: None,
             order_task: None,
             me_open: false,
@@ -250,6 +304,8 @@ impl MainView {
             in_size: text_input(window, cx, "mm"),
             in_pname: text_input(window, cx, ""),
             in_out: text_input(window, cx, "PNG の保存先フォルダ"),
+            in_head: text_input(window, cx, "先頭の字（なし）"),
+            next_name: String::new(),
             in_capture: text_input(window, cx, "撮った画像の保存先フォルダ"),
             in_source: text_input(window, cx, "例: \\\\server\\共有\\Releases"),
             in_color: cx.new(|cx| ColorPickerState::new(window, cx)),
@@ -267,8 +323,8 @@ impl MainView {
             font_open: false,
             more_open: false,
             renaming: None,
-            toast: None,
-            toast_task: None,
+            toasts: Default::default(),
+            toast_tasks: Default::default(),
             hidden_notes: HashSet::new(),
             own_date: false,
             logo: imaging::logo(),
@@ -290,6 +346,7 @@ impl MainView {
         })
         .detach();
         cx.subscribe(&me.capture.clone(), |this, _, ev: &capture::Event, cx| this.on_capture(ev, cx)).detach();
+        cx.subscribe_in(&me.press.clone(), window, |this, _, ev: &press::Event, window, cx| this.on_press(ev, window, cx)).detach();
         cx.subscribe_in(&me.admin.clone(), window, |this, _, ev: &admin::Event, window, cx| match ev {
             admin::Event::Say(text, err) => this.say(text.clone(), *err, cx),
             admin::Event::Settings => this.open_dialog(Dialog::Settings, window, cx),
@@ -528,11 +585,16 @@ impl MainView {
 
     /// 登録した印の見本（札の地の色で描いた小さな絵。設定ごとに覚える）。
     pub(crate) fn thumb(&mut self, p: &Preset) -> Option<Arc<RenderImage>> {
-        let key = p.s.to_value().to_string();
+        self.picture("", p, |s| imaging::thumb(s, 144, pal::PANEL))
+    }
+
+    /// 印の小さな絵（種類 kind と設定ごとに覚える）。
+    fn picture(&mut self, kind: &str, p: &Preset, make: impl FnOnce(&Settings) -> Option<Arc<RenderImage>>) -> Option<Arc<RenderImage>> {
+        let key = format!("{kind}{}", p.s.to_value());
         if let Some(i) = self.thumbs.get(&key) {
             return Some(i.clone());
         }
-        let img = imaging::thumb(&p.s, 144, pal::PANEL)?;
+        let img = make(&p.s)?;
         self.thumbs.insert(key, img.clone());
         Some(img)
     }
@@ -558,23 +620,25 @@ impl MainView {
     }
 
     fn say_with(&mut self, text: impl Into<String>, err: bool, undo: Option<Undo>, cx: &mut Context<Self>) {
-        let long = undo.is_some();
-        self.toast = Some(Toast { text: text.into(), err, undo });
-        let secs = if long {
-            8000
-        } else if err {
-            5000
-        } else {
-            2600
+        let (slot, secs) = match (&undo, err) {
+            (Some(_), _) => (UNDOABLE, 8000),
+            (None, true) => (0, 5000),
+            (None, false) => (0, 2600),
         };
-        self.toast_task = Some(cx.spawn(async move |this, cx| {
+        self.set_toast(slot, Some(Toast { text: text.into(), err, undo }), cx);
+        self.toast_tasks[slot] = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(secs)).await;
-            this.update(cx, |me, cx| {
-                me.toast = None;
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |me, cx| me.set_toast(slot, None, cx)).ok();
         }));
+    }
+
+    /// 知らせを替える。消した画像は、「元に戻す」が出ている間だけ持つ。
+    fn set_toast(&mut self, slot: usize, next: Option<Toast>, cx: &mut Context<Self>) {
+        let shots = |t: &Option<Toast>| t.as_ref().is_some_and(|t| matches!(t.undo, Some(Undo::Shots(_))));
+        if shots(&self.toasts[slot]) && !shots(&next) {
+            self.capture.update(cx, |v, cx| v.forget(cx));
+        }
+        self.toasts[slot] = next;
         cx.notify();
     }
 
@@ -603,8 +667,7 @@ impl MainView {
             cx,
             move |b| {
                 let png = draw()?;
-                let native = b.copy_png(png.clone(), dpi)?;
-                Ok((!native).then_some(png))
+                Ok(b.copy_png(png.clone(), dpi)?.is_none().then_some(png))
             },
             move |me, r, cx| {
                 let (text, err) = match r {
@@ -627,19 +690,20 @@ impl MainView {
         &mut self,
         draw: impl FnOnce() -> Res<Vec<u8>> + Send + 'static,
         dpi: u32,
-        name: String,
+        name: Option<String>,
         to: Folder,
         cx: &mut Context<Self>,
     ) {
+        let shot = self.capture.read(cx).open_id().filter(|_| to == Folder::Capture);
         self.ask(
             cx,
-            move |b| b.save_png(draw()?, &name, dpi, to),
+            move |b| b.save_png(draw()?, name.as_deref(), dpi, to),
             move |me, r, cx| match r {
                 Ok(path) => {
-                    if to == Folder::Capture {
-                        me.capture.update(cx, |v, cx| v.mark_saved(cx));
+                    if let Some(id) = shot {
+                        me.capture.update(cx, |v, cx| v.mark_saved(id, cx));
                     }
-                    me.say(format!("保存しました：{path}"), false, cx)
+                    me.say(saved_text(&path), false, cx)
                 }
                 Err(e) => me.say(format!("保存できませんでした：{e}"), true, cx),
             },
@@ -653,7 +717,7 @@ impl MainView {
 
     pub(crate) fn save_stamp(&mut self, cx: &mut Context<Self>) {
         let s = self.s.clone();
-        self.save_out(move || export_png(&s), self.s.dpi, self.file_base(), Folder::Stamp, cx);
+        self.save_out(move || export_png(&s), self.s.dpi, Some(self.file_base()), Folder::Stamp, cx);
     }
 
     // ------------------------------------------------------------ 画面の切り替えと、画面キャプチャ
@@ -668,6 +732,49 @@ impl MainView {
         self.sync_capture(cx);
         window.focus(&self.focus.clone(), cx);
         cx.notify();
+    }
+
+    /// PDF に押す画面を見ているか。
+    pub(crate) fn in_press(&self) -> bool {
+        self.page == Page::Stamp && self.pressing
+    }
+
+    /// PDF に押す画面を開く（まだ PDF が無ければ、選ぶ窓も出す）。
+    pub(crate) fn go_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pressing = true;
+        self.go(Page::Stamp, window, cx);
+        if self.press.read(cx).open.is_none() {
+            self.pick_pdf(window, cx);
+        }
+    }
+
+    /// PDF を選ぶ窓を出し、選んだ物を開く。
+    fn pick_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(pick_one(false, "印を押す PDF を選ぶ"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(path) = first_path(rx.await) else { return };
+            this.update_in(cx, |me, window, cx| me.open_pdf(path, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// PDF を開いて、押す画面を出す（窓に落としたときも）。
+    pub fn open_pdf(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.pressing = true;
+        self.go(Page::Stamp, window, cx);
+        self.press.update(cx, |v, cx| v.load(path, cx));
+    }
+
+    fn on_press(&mut self, ev: &press::Event, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            press::Event::Pick => self.pick_pdf(window, cx),
+            press::Event::Say(text, err) => self.say(text.clone(), *err, cx),
+            press::Event::Closed(name) => self.say_with(format!("保存していない「{name}」を閉じました"), false, Some(Undo::Paper), cx),
+            press::Event::Back => {
+                self.pressing = false;
+                cx.notify();
+            }
+        }
     }
 
     /// 管理の画面を開く（tab: 見せる面）。
@@ -697,14 +804,26 @@ impl MainView {
         })
     }
 
-    /// 画面キャプチャの画面に、登録した印とショートカットキーを渡す。
+    /// 画面キャプチャと PDF に押す画面に、登録した印（画面キャプチャにはショートカットキーも）を渡す。
     pub(crate) fn sync_capture(&mut self, cx: &mut Context<Self>) {
         let mut stamps = self.presets.clone();
         // いま作っている印は、登録した印と違うときだけ足す（同じ絵を 2 つ並べない）
         if stamps.iter().all(|p| presets::changed(&p.s, &self.s)) {
             stamps.push(Preset { name: "いま作っている印".into(), s: self.s.clone() });
         }
-        let stamps = stamps.into_iter().map(|p| StampPick { thumb: self.thumb(&p), name: p.name, s: p.s }).collect();
+        let stamps: Vec<_> = stamps
+            .into_iter()
+            .map(|p| StampPick {
+                thumb: self.thumb(&p),
+                clear: self.picture("clear", &p, |s| imaging::clear(&imaging::stamp_at(s, 132))),
+                name: p.name,
+                s: p.s,
+            })
+            .collect();
+        self.press.update(cx, |v, cx| {
+            v.stamps = stamps.clone();
+            cx.notify();
+        });
         let keys = self.hotkey_texts();
         self.capture.update(cx, |v, cx| {
             (v.stamps, v.keys) = (stamps, keys);
@@ -718,30 +837,168 @@ impl MainView {
     }
 
     /// 撮った物を受け取る（窓が渡す）: 並びに足してクリップボードへ置く。知らせは窓が出す（card）か、ここで出す（aloud）。→ 見本
-    pub fn take_shot(&mut self, image: tiny_skia::Pixmap, scale: f32, aloud: bool, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+    pub fn take_shot(&mut self, image: tiny_skia::Pixmap, scale: f32, aloud: bool, cx: &mut Context<Self>) -> Option<Taken> {
+        let taken = self.put_shot(image, scale, aloud, cx);
+        self.capture.update(cx, |v, _| v.trim());
+        taken
+    }
+
+    /// 1 枚を並びに入れて開き、コピー（自動で保存なら保存も）する。
+    fn put_shot(&mut self, image: tiny_skia::Pixmap, scale: f32, aloud: bool, cx: &mut Context<Self>) -> Option<Taken> {
         let thumb = self.capture.update(cx, |v, cx| v.add(image, scale, cx));
         self.page = Page::Capture;
         self.dialog = Dialog::None;
         self.sync_capture(cx);
-        if aloud {
-            self.copy_shot("撮った画像をコピーしました。このまま Ctrl+V で貼れます", cx);
-        } else if let Some(doc) = self.capture.read(cx).doc().cloned() {
-            // 知らせは窓の札が出すので、失敗だけを言う
-            let dpi = doc.dpi();
-            self.ask(
-                cx,
-                move |b| {
-                    let png = doc.png()?;
-                    Ok((!b.copy_png(png.clone(), dpi)?).then_some(png))
-                },
-                |_, r, cx| match r {
-                    Ok(left) => put_on_clipboard(left, cx),
-                    Err(e) => api(cx).0.notify(&format!("コピーできませんでした：{e}")),
-                },
-            );
-        }
+        let view = self.capture.read(cx);
+        let (doc, id) = view.doc().cloned().zip(view.open_id())?;
+        self.keep_new_shot(id, doc, aloud, cx);
         cx.notify();
-        thumb
+        Some(Taken { id, thumb, saving: self.auto_save() })
+    }
+
+    /// 撮ったばかりの 1 枚をクリップボードへ置き、「撮ったら自動で保存」なら保存もする。
+    /// 失敗は必ず言う。できたことは、窓の札が言うので、aloud のときだけここで言う。
+    fn keep_new_shot(&mut self, id: u64, doc: Doc, aloud: bool, cx: &mut Context<Self>) {
+        let auto = self.auto_save();
+        self.ask(
+            cx,
+            move |b| {
+                let (png, dpi) = (doc.png()?, doc.dpi());
+                let copied = b.copy_png(png.clone(), dpi);
+                let file = auto.then(|| b.save_png(png.clone(), None, dpi, Folder::Capture));
+                Ok((png, copied, file))
+            },
+            move |me, r, cx| {
+                let (png, copied, file) = match r {
+                    Ok(v) => v,
+                    Err(e) => return me.say_new_shot(format!("コピーできませんでした：{e}"), true, aloud, cx),
+                };
+                let mut fails = vec![];
+                let mut put = Auto::default();
+                match copied {
+                    Ok(mark) => {
+                        put_on_clipboard(mark.is_none().then_some(png), cx);
+                        put.copied = mark;
+                    }
+                    Err(e) => fails.push(format!("コピーできませんでした：{e}")),
+                }
+                match file {
+                    Some(Ok(path)) => put.file = Some(path),
+                    Some(Err(e)) => fails.push(format!("保存できませんでした：{e}")),
+                    None => {}
+                }
+                let saved = put.file.is_some();
+                let gone = me.capture.update(cx, |v, _| match v.find(id) {
+                    Some(s) if !s.auto.dropped => {
+                        (s.saved, s.auto) = (saved, std::mem::take(&mut put));
+                        false
+                    }
+                    _ => true,
+                });
+                // 置き終える前に捨てられていた
+                if gone {
+                    return me.clear_auto(put, cx);
+                }
+                let done = if saved {
+                    "コピーして、「画面キャプチャ」フォルダに保存しました"
+                } else {
+                    "画像をコピーしました。このまま Ctrl+V で貼れます"
+                };
+                match fails.is_empty() {
+                    true if aloud => me.say(done, false, cx),
+                    true => {}
+                    false => me.say_new_shot(fails.join("。"), true, aloud, cx),
+                }
+            },
+        );
+    }
+
+    /// 撮ったばかりの 1 枚の知らせ（窓が隠れているときは、窓の知らせで言う）。
+    fn say_new_shot(&mut self, text: String, err: bool, aloud: bool, cx: &mut Context<Self>) {
+        if aloud {
+            self.say(text, err, cx);
+        } else {
+            api(cx).0.notify(&text);
+        }
+    }
+
+    /// 撮ったら自動で保存するか（設定）。
+    pub fn auto_save(&self) -> bool {
+        self.st["autoSave"] == "on"
+    }
+
+    /// 撮り損ねを捨てる（右下の札から）: 並びから消し、撮ったときに自動で置いた物（コピー・保存したファイル）も片付ける。
+    pub fn discard_shot(&mut self, id: u64, cx: &mut Context<Self>) {
+        let put = self.capture.update(cx, |v, cx| {
+            let put = std::mem::replace(&mut v.find(id)?.auto, Auto { dropped: true, ..Auto::default() });
+            v.remove(&[id], cx);
+            Some(put)
+        });
+        if let Some(put) = put {
+            self.clear_auto(put, cx);
+        }
+    }
+
+    /// 捨てた 1 枚を戻す（右下の札から）: 並びに戻し、もう 1 度コピー（自動で保存なら保存も）する
+    pub fn undiscard_shot(&mut self, id: u64, cx: &mut Context<Self>) {
+        let found = self.capture.update(cx, |v, _| {
+            let s = v.find(id)?;
+            s.auto = Auto::default();
+            Some(s.doc.clone())
+        });
+        let Some(doc) = found else { return };
+        self.undo(Undo::Shots(1), cx);
+        self.keep_new_shot(id, doc, false, cx);
+    }
+
+    fn clear_auto(&mut self, put: Auto, cx: &mut Context<Self>) {
+        self.ask(
+            cx,
+            move |b| b.discard(put.copied, put.file.as_deref()),
+            |_, r, cx| {
+                if let Err(e) = r {
+                    api(cx).0.notify(&e);
+                }
+            },
+        );
+    }
+
+    /// 1 枚を、いまの見た目のまま手前に留める（小さな窓）。
+    pub fn pin_shot(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(doc) = self.capture.update(cx, |v, _| Some(v.find(id)?.doc.clone())) else { return };
+        let (image, scale, dpi) = (Arc::new(doc.output()), doc.scale(), doc.dpi());
+        let kept = image.clone();
+        let on = move |act, cx: &mut gpui::App| {
+            let image = kept.clone();
+            crate::on_main(cx, |me, cx| match act {
+                PinAct::Copy => me.copy_out(
+                    move || ps_core::pngx::encode(&image, dpi),
+                    dpi,
+                    "留めた画像をコピーしました。Ctrl+V で貼れます".into(),
+                    true,
+                    cx,
+                ),
+                PinAct::Edit => me.edit_pinned(id, &image, scale, cx),
+                PinAct::Close => {}
+            });
+        };
+        // 画面を変えている途中なので、終わってから窓を開く
+        cx.defer(move |cx| pin::open(image, scale, on, cx));
+    }
+
+    /// 留めた画像を書き込みの画面で開く（並びから外れていたら、留めた見た目で足す）。
+    fn edit_pinned(&mut self, id: u64, image: &tiny_skia::Pixmap, scale: f32, cx: &mut Context<Self>) {
+        self.page = Page::Capture;
+        self.dialog = Dialog::None;
+        self.capture.update(cx, |v, cx| match v.position(id) {
+            Some(i) => v.open(i, cx),
+            None => {
+                v.add(image.clone(), scale, cx);
+            }
+        });
+        self.sync_capture(cx);
+        api(cx).0.show();
+        cx.notify();
     }
 
     /// 書き込んだ画像をコピーする。
@@ -752,15 +1009,14 @@ impl MainView {
     }
 
     /// 撮った画像を保存し、窓が隠れていても分かるよう、窓の知らせで言う（右下の札から）。
-    pub fn save_shot_aloud(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.capture.read(cx).doc().cloned() else { return };
-        let name = ps_core::shot::file_base(ps_core::fleet::now());
+    pub fn save_shot_aloud(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(doc) = self.capture.update(cx, |v, _| Some(v.find(id)?.doc.clone())) else { return };
         self.ask(
             cx,
-            move |b| b.save_png(doc.png()?, &name, doc.dpi(), Folder::Capture),
-            |me, r, cx| {
+            move |b| b.save_png(doc.png()?, None, doc.dpi(), Folder::Capture),
+            move |me, r, cx| {
                 if r.is_ok() {
-                    me.capture.update(cx, |v, cx| v.mark_saved(cx));
+                    me.capture.update(cx, |v, cx| v.mark_saved(id, cx));
                 }
                 let said = r.map_or_else(|e| format!("保存できませんでした：{e}"), |_| "「画面キャプチャ」フォルダに保存しました".into());
                 api(cx).0.notify(&said);
@@ -771,13 +1027,29 @@ impl MainView {
     /// 書き込んだ画像を保存する。
     pub fn save_shot(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.capture.read(cx).doc().cloned() else { return };
-        let (dpi, name) = (doc.dpi(), ps_core::shot::file_base(ps_core::fleet::now()));
-        self.save_out(move || doc.png(), dpi, name, Folder::Capture, cx);
+        let dpi = doc.dpi();
+        self.save_out(move || doc.png(), dpi, None, Folder::Capture, cx);
     }
 
     pub(crate) fn open_shot(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.capture.update(cx, |v, cx| v.open(i, cx));
         self.go(Page::Capture, window, cx);
+    }
+
+    /// 開いている 1 枚を並びから消す（自己診断）。
+    pub fn remove_open_shot(&mut self, cx: &mut Context<Self>) {
+        self.capture.update(cx, |v, cx| {
+            if let Some(id) = v.open_id() {
+                v.remove(&[id], cx);
+            }
+        });
+    }
+
+    /// 出ている「元に戻す」を押す（自己診断）。
+    pub fn undo_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(u) = self.toasts[UNDOABLE].as_ref().and_then(|t| t.undo.clone()) {
+            self.undo(u, cx);
+        }
     }
 
     /// 撮った枚数（自己診断）。
@@ -789,8 +1061,20 @@ impl MainView {
         match ev {
             capture::Event::Take(t, delay) => self.take(*t, *delay, cx),
             capture::Event::Copy => self.copy_shot("書き込んだ画像をコピーしました。貼り付け先で Ctrl+V", cx),
+            capture::Event::Text(t) => {
+                let n = t.chars().filter(|c| !c.is_whitespace()).count();
+                if n > 0 {
+                    cx.write_to_clipboard(ClipboardItem::new_string(t.clone()));
+                }
+                self.say(copied_text(n), false, cx);
+            }
+            capture::Event::Merged(image, scale) => {
+                self.put_shot(image.as_ref().clone(), *scale, true, cx);
+            }
+            capture::Event::Pin(id) => self.pin_shot(*id, cx),
             capture::Event::Save => self.save_shot(cx),
             capture::Event::OpenFolder => self.open_folder(Folder::Capture, cx),
+            capture::Event::Removed(n) => self.say_with(format!("撮った画像を {n} 枚消しました"), false, Some(Undo::Shots(*n)), cx),
         }
     }
 
@@ -878,7 +1162,8 @@ impl MainView {
             Ok(n) => n,
             Err(e) => return self.say(e, true, cx),
         };
-        let undo = undoable.then(|| Undo { list: self.presets.clone(), loaded: self.loaded, base: self.base.clone() });
+        let undo =
+            undoable.then(|| Undo::Presets { list: self.presets.clone(), loaded: self.loaded, base: self.base.clone().map(Box::new) });
         if let Some(l) = self.loaded {
             let me = self.presets[l].clone();
             self.loaded = next.iter().position(|p| *p == me);
@@ -890,10 +1175,22 @@ impl MainView {
     }
 
     pub(crate) fn undo(&mut self, u: Undo, cx: &mut Context<Self>) {
-        self.loaded = u.loaded;
-        self.base = u.base;
-        self.toast = None;
-        self.save_presets(u.list, Some("元に戻しました".into()), None, cx);
+        match u {
+            Undo::Presets { list, loaded, base } => {
+                (self.loaded, self.base) = (loaded, base.map(|b| *b));
+                self.set_toast(UNDOABLE, None, cx);
+                self.save_presets(list, Some("元に戻しました".into()), None, cx);
+            }
+            Undo::Shots(_) => {
+                self.capture.update(cx, |v, cx| v.restore(cx));
+                self.set_toast(UNDOABLE, None, cx);
+                self.say("元に戻しました", false, cx);
+            }
+            Undo::Paper => {
+                self.press.update(cx, |v, cx| v.restore(cx));
+                self.set_toast(UNDOABLE, None, cx);
+            }
+        }
     }
 
     pub(crate) fn open_name_dialog(&mut self, rename: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
@@ -957,7 +1254,10 @@ impl MainView {
         self.menu = None;
         self.dialog = d;
         match d {
-            Dialog::Settings => self.sync_settings_inputs(window, cx),
+            Dialog::Settings => {
+                self.sync_settings_inputs(window, cx);
+                self.read_next_name(cx);
+            }
             Dialog::Check => self.ruler = imaging::ruler(300),
             _ => {}
         }
@@ -980,6 +1280,10 @@ impl MainView {
         if self.st["me"]["ban"].is_object() {
             return;
         }
+        if self.in_press() && self.dialog == Dialog::None && self.press.update(cx, |v, cx| v.key(ev, cx)) {
+            cx.stop_propagation();
+            return;
+        }
         if k == "escape" && self.page == Page::Admin && self.dialog == Dialog::None && self.admin.update(cx, |v, cx| v.escape(cx)) {
             cx.stop_propagation();
             return;
@@ -993,8 +1297,8 @@ impl MainView {
             return;
         }
         match k {
-            "enter" if self.page == Page::Stamp => self.copy_stamp(cx),
-            "s" if self.page == Page::Stamp => self.save_stamp(cx),
+            "enter" if self.page == Page::Stamp && !self.pressing => self.copy_stamp(cx),
+            "s" if self.page == Page::Stamp && !self.pressing => self.save_stamp(cx),
             "0" => self.set_zoom(100, window, cx),
             "=" | "+" | ";" | "-" => {
                 if let Some(v) = self.next_zoom(k != "-", window) {
@@ -1038,15 +1342,19 @@ impl MainView {
         cx.notify();
     }
 
-    /// 保存していない画像をすべて保存する（管理者の指示で開き直す前に。撮った画像はアプリを終えると消えるため）。
-    pub fn save_unsaved(&mut self, cx: &mut Context<Self>) {
+    /// 保存していない物（撮った画像・印を押した PDF）をすべて保存する（更新で開き直す前に。どちらもアプリを終えると消えるため）。
+    /// 1 つ失敗しても残りは保存し、始めの失敗を言葉で返す（開き直さずに、これを見せる）。
+    pub fn save_unsaved(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let backend = api(cx).0;
-        let name = ps_core::shot::file_base(ps_core::fleet::now());
+        let mut all = self.press.update(cx, |v, _| v.save_now(&*backend));
         self.capture.update(cx, |v, _| {
             for s in v.shots.iter_mut().filter(|s| !s.saved) {
-                s.saved = s.doc.png().and_then(|png| backend.save_png(png, &name, s.doc.dpi(), Folder::Capture)).is_ok();
+                let r = s.doc.png().and_then(|png| backend.save_png(png, None, s.doc.dpi(), Folder::Capture));
+                s.saved = r.is_ok();
+                all = std::mem::replace(&mut all, Ok(())).and(r.map(|_| ()));
             }
         });
+        all.map_err(|e| format!("保存できない物があるので、開き直していません：{e}"))
     }
 
     /// いまの印の設定（撮影・試験・自己診断が見る）。
@@ -1061,7 +1369,7 @@ impl MainView {
 
     /// いま出ている知らせの字と、失敗の知らせか（自己診断）。
     pub fn toast_text(&self) -> Option<(String, bool)> {
-        self.toast.as_ref().map(|t| (t.text.clone(), t.err))
+        self.toasts.iter().flatten().next().map(|t| (t.text.clone(), t.err))
     }
 
     /// 窓が出た（通知領域から前に出した）: 日付が変わっていれば描き直す。
@@ -1075,6 +1383,8 @@ impl MainView {
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_preview(window, cx);
+        self.capture.update(cx, |v, _| v.sweep(window));
+        self.press.update(cx, |v, _| v.sweep(window));
         let m = self.metrics(window);
         let notes = self.notes();
         div()
@@ -1090,12 +1400,32 @@ impl Render for MainView {
             .text_color(rgb(pal::TEXT))
             .text_size(u(fs::MD))
             .font_family(theme::ui_font())
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                if let Some(p) = files.paths().first() {
+                    this.open_pdf(p.clone(), window, cx);
+                }
+            }))
             .child(self.header(window, cx))
             .when(!notes.is_empty(), |d| d.child(self.notices(notes, cx)))
             .child(match self.page {
                 Page::Home => self.home(window, cx).into_any_element(),
                 Page::Admin => div().flex().flex_1().w_full().min_h_0().child(self.admin.clone()).into_any_element(),
-                Page::Capture => div().flex().flex_1().min_h_0().child(self.capture.clone()).into_any_element(),
+                Page::Capture => {
+                    let done = self.toasts[0].as_ref().filter(|_| self.toast_place(0, cx) == ToastPlace::Tools);
+                    let done = done.map(|t| t.text.clone().into());
+                    self.capture.update(cx, |v, _| v.said = done);
+                    let said = self.shot_toast(cx);
+                    let view = self.capture.read(cx);
+                    let strip = (view.shot_count() > 0).then(|| view.strip(&self.capture, said));
+                    let paper = div().flex().flex_1().min_h_0().child(self.capture.clone());
+                    div().flex().flex_col().flex_1().min_h_0().child(paper).children(strip).into_any_element()
+                }
+                Page::Stamp if self.pressing => {
+                    let done = self.toasts[0].as_ref().filter(|_| self.toast_place(0, cx) == ToastPlace::Tools);
+                    let done = done.map(|t| t.text.clone().into());
+                    self.press.update(cx, |v, _| v.said = done);
+                    div().flex().flex_1().w_full().min_h_0().child(self.press.clone()).into_any_element()
+                }
                 Page::Stamp => div()
                     .flex()
                     .flex_1()
@@ -1106,7 +1436,7 @@ impl Render for MainView {
             })
             .children(self.dialog_overlay(window, cx))
             .children(self.ban_veil(cx))
-            .children(self.toast_view(cx))
+            .child(self.toast_view(cx))
     }
 }
 
@@ -1125,9 +1455,17 @@ impl MainView {
                 on,
             )
             .px(u(14.))
-            .on_click(cx.listener(
-                move |this, _, window, cx| if p == Page::Admin { this.open_admin(None, window, cx) } else { this.go(p, window, cx) },
-            ))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // PDF に押している所で「電子印」を押したら、印を作る画面へ（開いた PDF は覚えている）
+                if p == Page::Stamp && this.in_press() {
+                    this.pressing = false;
+                }
+                if p == Page::Admin {
+                    this.open_admin(None, window, cx)
+                } else {
+                    this.go(p, window, cx)
+                }
+            }))
         }))
     }
 
@@ -1283,12 +1621,12 @@ impl MainView {
                 "update" if urged => (
                     "★",
                     pal::WARN,
-                    format!("管理者のおすすめ: 新しい版 {ready} に更新してください。開き直すと入れ替わります（いまの作業はそのまま覚えています）。"),
+                    format!("管理者のおすすめ: 新しい版 {ready} に更新してください。開き直すと入れ替わります（撮った画像と印を押した PDF は、先に保存します）。"),
                 ),
                 "update" => (
                     "↑",
                     pal::FOCUS,
-                    format!("新しい版 {ready} があります。開き直すと入れ替わります（いまの作業はそのまま覚えています）。"),
+                    format!("新しい版 {ready} があります。開き直すと入れ替わります（撮った画像と印を押した PDF は、先に保存します）。"),
                 ),
                 "shortcut" => ("★", pal::FOCUS, "デスクトップとスタートに PonStamp のショートカットを作りますか？".into()),
                 _ => ("!", pal::ACCENT, text),
@@ -1337,42 +1675,61 @@ impl MainView {
 
     // ------------------------------------------------------------ 右下の知らせ
 
-    fn toast_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let t = self.toast.as_ref()?;
-        let undo = t.undo.clone();
-        Some(
-            div().absolute().bottom(u(24.)).right(u(24.)).child(
-                div()
-                    .id("toast")
-                    .flex()
-                    .items_center()
-                    .gap(u(12.))
-                    .max_w(u(520.))
-                    .px(u(16.))
-                    .py(u(10.))
-                    .rounded(u(10.))
-                    .bg(rgb(if t.err { pal::TOAST_ERR } else { pal::TOAST }))
-                    .text_color(rgb(pal::ON_FILL))
-                    .text_size(u(fs::SM))
-                    .shadow_lg()
-                    .child(div().child(t.text.clone()))
-                    .when_some(undo, |d, u_| {
-                        d.child(
-                            div()
-                                .id("toastAct")
-                                .px(u(10.))
-                                .py(u(3.))
-                                .rounded(u(6.))
-                                .border_1()
-                                .border_color(rgb(pal::TOAST_LINE))
-                                .font_weight(FontWeight::BOLD)
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| this.undo(u_.clone(), cx)))
-                                .child("元に戻す"),
-                        )
-                    }),
-            ),
-        )
+    /// 知らせを出す所。書き込んでいる画像・並びに重ならず、押した物のそばになるように決める。
+    fn toast_place(&self, slot: usize, cx: &gpui::App) -> ToastPlace {
+        let Some(t) = &self.toasts[slot] else { return ToastPlace::Corner };
+        let editing = (self.page == Page::Capture && self.shot_count(cx) > 0) || (self.in_press() && self.press.read(cx).open.is_some());
+        match t.undo {
+            Some(Undo::Shots(_)) if self.page == Page::Capture && editing || self.page == Page::Home => ToastPlace::Shots,
+            // 失敗は全部の字を読めるよう、折り返せる右下に出す
+            None if editing && !t.err => ToastPlace::Tools,
+            _ => ToastPlace::Corner,
+        }
+    }
+
+    /// 撮った画像の並びの中に出す、消した知らせ（並びのそばなので、枚数だけを短く言う）。
+    pub(crate) fn shot_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.toasts[UNDOABLE].as_ref().filter(|_| self.toast_place(UNDOABLE, cx) == ToastPlace::Shots)?;
+        let text = match t.undo {
+            Some(Undo::Shots(n)) => format!("{n} 枚消しました"),
+            _ => t.text.clone(),
+        };
+        Some(self.toast_card(t, text, cx))
+    }
+
+    /// 画面の右下に重ねる知らせ。
+    fn toast_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = vec![];
+        for slot in [UNDOABLE, 0] {
+            if self.toast_place(slot, cx) == ToastPlace::Corner {
+                list.extend(self.toasts[slot].as_ref().map(|t| self.toast_card(t, t.text.clone(), cx)));
+            }
+        }
+        // 並び（撮った画像は下・PDF のページは右）には重ねない
+        let (right, bottom) = match self.page {
+            Page::Capture if self.shot_count(cx) > 0 => (0.0, capture::STRIP),
+            _ if self.in_press() => (press::PAGES, 0.0),
+            _ => (0.0, 0.0),
+        };
+        div().absolute().bottom(u(14. + bottom)).right(u(24. + right)).flex().flex_col().items_end().gap(u(8.)).children(list)
+    }
+
+    fn toast_card(&self, t: &Toast, text: String, cx: &mut Context<Self>) -> AnyElement {
+        let card = toast_box(t.err).flex_none().child(div().min_w_0().child(text));
+        let Some(undo) = t.undo.clone() else { return card.into_any_element() };
+        let back = div()
+            .id("toastAct")
+            .flex_none()
+            .px(u(10.))
+            .py(u(3.))
+            .rounded(u(6.))
+            .border_1()
+            .border_color(rgb(pal::TOAST_LINE))
+            .font_weight(FontWeight::BOLD)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.undo(undo.clone(), cx)))
+            .child("元に戻す");
+        card.py(u(6.)).child(back).into_any_element()
     }
 }
 
@@ -1401,11 +1758,15 @@ impl MainView {
         });
     }
 
-    pub(crate) fn open_folder(&mut self, which: Folder, cx: &mut Context<Self>) {
+    pub fn open_folder(&mut self, which: Folder, cx: &mut Context<Self>) {
         self.act(cx, move |b| b.open_folder(which), |_, (), _| {});
     }
 
     pub(crate) fn update_apply(&mut self, cx: &mut Context<Self>) {
+        // 保存できない物があれば、開き直さずに言う（黙って消さない）
+        if let Err(e) = self.save_unsaved(cx) {
+            return self.say(e, true, cx);
+        }
         self.act(cx, |b| b.update_apply(), |_, (), _| {});
     }
 

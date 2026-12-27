@@ -138,7 +138,7 @@ impl MainView {
 
     fn save_ruler(&mut self, cx: &mut Context<Self>) {
         let dpi = self.s.dpi;
-        self.save_out(move || ruler::export_png(dpi), dpi, format!("ものさし_{RULER_MM:.0}mm_{dpi}dpi"), Folder::Stamp, cx);
+        self.save_out(move || ruler::export_png(dpi), dpi, Some(format!("ものさし_{RULER_MM:.0}mm_{dpi}dpi")), Folder::Stamp, cx);
     }
 
     fn name_body(&mut self, cx: &mut Context<Self>) -> AnyElement {

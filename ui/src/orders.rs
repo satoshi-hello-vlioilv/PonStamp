@@ -121,7 +121,7 @@ impl MainView {
         };
         let why = if get("reason").is_empty() { String::new() } else { format!("理由: {}　", get("reason")) };
         let more = if ready {
-            "撮った画像は、開き直す前に保存します。作っている印はそのまま覚えています。"
+            "撮った画像と、印を押した PDF は、開き直す前に保存します。作っている印はそのまま覚えています。"
         } else {
             "新しい版を取り込んでいます。取り込み終えてから開き直します。"
         };
@@ -159,10 +159,7 @@ impl MainView {
                     )
                 })
                 .when(ready, |d| {
-                    d.child(btn_primary_small("orderNow", "いま更新する").on_click(cx.listener(|this, _, _, cx| {
-                        this.save_unsaved(cx);
-                        this.update_apply(cx)
-                    })))
+                    d.child(btn_primary_small("orderNow", "いま更新する").on_click(cx.listener(|this, _, _, cx| this.update_apply(cx))))
                 })
                 .into_any_element(),
         )

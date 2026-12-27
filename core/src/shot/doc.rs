@@ -45,6 +45,19 @@ impl Doc {
         &self.flat
     }
 
+    /// 撮ったままの画像。
+    pub fn base(&self) -> &Arc<Pixmap> {
+        &self.base
+    }
+
+    /// その四角の、モザイクで隠れている割合（0〜1。いちばん広く掛かる 1 つで測る）。
+    pub fn veiled(&self, a: Area) -> f32 {
+        let whole = Area::of(&self.base);
+        let size = |a: Area| (a.w * a.h) as f32;
+        let veil = self.now.marks.iter().filter(|m| matches!(m.shape, Shape::Mosaic(..))).filter_map(|m| m.area(whole)?.clip(a));
+        veil.map(|v| size(v) / size(a).max(1.0)).fold(0.0, f32::max)
+    }
+
     /// 見せる四角（切り抜いた所。無ければ全体）。
     pub fn view(&self) -> Area {
         self.now.crop.unwrap_or(Area::of(&self.base))
@@ -85,12 +98,21 @@ impl Doc {
 
     /// 書き足す（書いたと見なせない物は捨てる）。→ 書いたか
     pub fn add(&mut self, m: Mark) -> bool {
-        if !m.is_real() || m.area(self.view()).is_none() {
+        self.add_all(vec![m])
+    }
+
+    /// まとめて書き足す（元に戻すのは 1 回で済む）。→ 書いたか
+    pub fn add_all(&mut self, list: Vec<Mark>) -> bool {
+        let view = self.view();
+        let real: Vec<Mark> = list.into_iter().filter(|m| m.is_real() && m.area(view).is_some()).collect();
+        if real.is_empty() {
             return false;
         }
-        // 上に 1 つ足すだけなので、全部を描き直さない
-        m.bake(Arc::make_mut(&mut self.flat));
-        self.edit(|s| s.marks.push(m));
+        // 上に足すだけなので、全部を描き直さない
+        for m in &real {
+            m.bake(Arc::make_mut(&mut self.flat));
+        }
+        self.edit(|s| s.marks.extend(real));
         true
     }
 
@@ -202,6 +224,11 @@ mod tests {
         d.redo();
         d.redo();
         assert_eq!(d.output().data(), two.data(), "足した順に焼いた物と、焼き直した物が同じ");
+        let mut all = doc();
+        assert!(all.add_all(vec![frame(10.0), frame(60.0)]));
+        assert_eq!(all.output().data(), two.data());
+        all.undo();
+        assert!(!all.can_undo(), "まとめて足した物は、1 回で戻る");
         d.add(frame(20.0));
         assert!(!d.can_redo(), "新しく書けば、やり直しは消える");
     }
@@ -249,5 +276,16 @@ mod tests {
     fn the_png_has_the_screen_resolution() {
         let png = doc().png().unwrap();
         assert!((crate::pngx::dpi_of(&png).unwrap() - 120.0).abs() < 0.1, "125% の画面は 120 dpi");
+    }
+
+    #[test]
+    fn a_mosaic_veils_only_what_it_covers() {
+        let mut d = doc();
+        let a = Area { x: 10, y: 10, w: 20, h: 10 };
+        assert_eq!(d.veiled(a), 0.0);
+        d.add(Mark { shape: Shape::Mosaic((0.0, 0.0), (20.0, 40.0)), color: 0, size: 4.0 });
+        assert_eq!(d.veiled(a), 0.5);
+        d.undo();
+        assert_eq!(d.veiled(a), 0.0);
     }
 }

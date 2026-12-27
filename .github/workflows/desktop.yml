@@ -65,10 +65,29 @@ jobs:
           path: ${{ runner.temp }}/out/
           if-no-files-found: warn
 
+  # 文字の読み取りの精度（評価関数）。Windows に入っている読み取りを使い、日本語の物が無い機械なら入れてから測る（誤りの率が上限を超えたら失敗）
+  ocr:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: 日本語の読み取りを入れる
+        run: |
+          $ja = Get-WindowsCapability -Online -Name "Language.OCR~~~ja-JP~0.0.1.0"
+          Write-Host "日本語の読み取り: $($ja.State)"
+          if ($ja.State -ne "Installed") { Add-WindowsCapability -Online -Name $ja.Name | Out-Null }
+      - name: 文字の読み取りの精度
+        run: cargo run --release --locked -p ponstamp-ui --example ocr
+
   # 確かめ終えた配る ZIP を GitHub の Releases に載せる（main だけ。PR では動かない）。説明はその版の更新履歴から作る（cargo tools notes）。
   # 書き込みの権限はこの job にだけ渡す。同じ版の札が既にあれば上書きしない（版を上げずに入った変更。配った ZIP と指紋を変えない）。
   release:
-    needs: windows
+    needs: [windows, ocr]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10

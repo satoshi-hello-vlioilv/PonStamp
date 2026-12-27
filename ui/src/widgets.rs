@@ -2,6 +2,7 @@
 //!
 //! どれも `Stateful<Div>`・`Div` を返すので、呼ぶ側が `.on_click(…)`・`.tooltip(…)` などを足す。
 
+use crate::icons::{icon, Ic};
 use crate::theme::{fs, pal, u};
 use gpui::prelude::*;
 use gpui::{
@@ -62,9 +63,32 @@ pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Statefu
         .hover(|s| s.bg(rgb(pal::ACCENT_HOVER)))
 }
 
+/// 主のボタン。まだ押せないとき（ready = false）は、灰の地に読める字で、何が要るかを言う場所にする（薄めると、その言葉が読めない）。
+pub fn btn_primary_if(ready: bool, id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    if ready {
+        return btn_primary(id, label);
+    }
+    btn_base(id, label)
+        .bg(rgb(pal::CHIP))
+        .border_color(rgb(pal::CHIP_LINE))
+        .text_color(rgb(pal::MUTED))
+        .font_weight(FontWeight::BOLD)
+        .cursor_default()
+}
+
 /// 主の小さいボタン。
 pub fn btn_primary_small(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     small(btn_primary(id, label))
+}
+
+/// アプリが見つけた物を扱う小さいボタン（青地。画像の上の青い枠・道具の青い数と同じ色でつなぐ。朱の主のボタンと競わせない）。
+pub fn btn_found_small(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    small(btn_base(id, label))
+        .bg(rgb(pal::FOCUS))
+        .border_color(rgb(pal::FOCUS))
+        .text_color(rgb(pal::ON_FILL))
+        .font_weight(FontWeight::BOLD)
+        .hover(|s| s.opacity(0.9))
 }
 
 /// 目立たない小さいボタン（枠なし）。
@@ -137,6 +161,27 @@ pub fn switch_in(id: impl Into<ElementId>, on: bool, can: bool, tones: (u32, u32
         .child(div().size(u(18.)).rounded_full().bg(rgb(pal::ON_FILL)))
 }
 
+/// 入れる・外すを、いくつでも選べる札（四角いチェックつき）。
+pub fn tick(id: impl Into<ElementId>, text: &'static str, on: bool) -> Stateful<Div> {
+    let line = rgb(if on { pal::ACCENT } else { pal::CHIP_LINE });
+    let mark = div().flex().flex_none().items_center().justify_center().size(u(16.)).rounded(u(4.)).border_1().border_color(line);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(6.))
+        .px(u(12.))
+        .h(u(28.))
+        .rounded(u(7.))
+        .border_1()
+        .border_color(rgb(if on { pal::ACCENT } else { pal::LINE }))
+        .text_size(u(fs::SM))
+        .cursor_pointer()
+        .child(mark.when(on, |d| d.bg(rgb(pal::ACCENT)).child(icon(Ic::Check, 12.0, pal::ON_FILL))))
+        .child(div().when(on, |d| d.font_weight(FontWeight::BOLD)).child(text))
+}
+
 /// 状態の札（丸い小さな札。色は字・地の組）。
 pub fn chip(text: impl Into<SharedString>, (fg, bg): (u32, u32)) -> Div {
     div()
@@ -184,6 +229,22 @@ pub fn label(text: impl Into<SharedString>) -> Div {
 /// 説明の字（薄い灰色）。
 pub fn hint(text: impl Into<SharedString>) -> Div {
     div().text_size(u(fs::XS)).text_color(rgb(pal::MUTED)).child(text.into())
+}
+
+/// 知らせの札（中身は呼ぶ側が入れる）。
+pub fn toast_box(err: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(u(12.))
+        .max_w(u(520.))
+        .px(u(16.))
+        .py(u(10.))
+        .rounded(u(10.))
+        .bg(rgb(if err { pal::TOAST_ERR } else { pal::TOAST }))
+        .text_color(rgb(pal::ON_FILL))
+        .text_size(u(fs::SM))
+        .shadow_lg()
 }
 
 /// 窓を閉じる ×。

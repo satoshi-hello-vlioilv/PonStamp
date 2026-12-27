@@ -7,13 +7,16 @@ use ps_core::access::{self, Change, Changed, Row, Table};
 use ps_core::brand::brand;
 use ps_core::fleet::{self, Order, Place};
 use ps_core::hotkey::ACTIONS;
+use ps_core::naming::{Part, Rule};
 use ps_core::paths::read_json;
 use ps_core::release::DISTRIBUTE;
+use ps_core::shot::text::Word;
 use ps_core::{files, install, pngx};
 use ps_ui::api::{Backend, Folder, Res, Take};
 use serde_json::{json, Map, Value};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use tiny_skia::Pixmap;
 
 pub struct Real {
     ctx: Arc<Ctx>,
@@ -29,8 +32,26 @@ impl Real {
 pub fn open_folder(ctx: &Ctx, which: Folder) -> Result<(), String> {
     let dir = ctx.folder(which);
     std::fs::create_dir_all(&dir).map_err(|e| format!("保存先のフォルダを作れません（{}）: {e}", dir.display()))?;
-    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
-    std::process::Command::new(opener).arg(&dir).spawn().map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", dir.display()))
+    explore(&dir)
+}
+
+/// フォルダの窓を開く。ファイルを渡すと、そのファイルを選んだ形で（Windows の外では、入っているフォルダを開くだけ）。
+fn explore(at: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let run = {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("explorer");
+        // explorer は「/select,"場所"」の形だけを読む（引用符を付ける所を自分で決める。ファイルの名前に " は使えない）
+        if at.is_file() {
+            c.raw_arg(format!("/select,\"{}\"", at.display()));
+        } else {
+            c.arg(at);
+        }
+        c.spawn()
+    };
+    #[cfg(not(windows))]
+    let run = std::process::Command::new("xdg-open").arg(if at.is_file() { at.parent().unwrap_or(at) } else { at }).spawn();
+    run.map(|_| ()).map_err(|e| format!("開けません（{}）: {e}", at.display()))
 }
 
 fn now() -> chrono::NaiveDateTime {
@@ -113,18 +134,59 @@ impl Backend for Real {
         Ok(st)
     }
 
-    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32, to: Folder) -> Res<String> {
+    fn save_png(&self, png: Vec<u8>, name: Option<&str>, dpi: u32, to: Folder) -> Res<String> {
+        /// 名前を決めてから置くまでを 1 つずつにする（続けて撮っても、同じ連番を 2 つに付けない）
+        static ONE: Mutex<()> = Mutex::new(());
         let png = pngx::with_dpi(&png, dpi)?;
-        files::save(&self.ctx.folder(to), name, &png).map(|p| p.display().to_string())
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let name = name.map_or_else(|| self.next_name(), |n| Ok(n.into()))?;
+        files::save(&self.ctx.folder(to), &name, &png).map(|p| p.display().to_string())
     }
 
-    fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<bool> {
+    fn next_name(&self) -> Res<String> {
+        let rule = Rule::of(self.ctx.store.load()["captureName"].as_str().unwrap_or(""));
+        let taken = if rule.has(Part::Count) { files::png_names(&self.ctx.folder(Folder::Capture)) } else { vec![] };
+        Ok(rule.name(now(), taken.iter().map(String::as_str)))
+    }
+
+    fn read_text(&self, image: &Pixmap) -> Res<Vec<Word>> {
+        ps_ui::ocr::read(image)
+    }
+
+    fn discard(&self, copied: Option<u32>, file: Option<&str>) -> Res<()> {
+        if let Some(mark) = copied {
+            clip::clear(mark)?;
+        }
+        match file.map(std::fs::remove_file) {
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("保存したファイルを消せませんでした: {e}")),
+            _ => Ok(()),
+        }
+    }
+
+    fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<Option<u32>> {
         if !cfg!(windows) {
-            return Ok(false);
+            return Ok(None);
         }
         let png = pngx::with_dpi(&png, dpi)?;
         let dib = pngx::dibv5(&pngx::decode(&png)?, dpi);
         clip::put(&png, &dib)
+    }
+
+    fn save_pdf(&self, from: &Path, body: Vec<u8>) -> Res<String> {
+        let name = format!("{}_印", from.file_stem().unwrap_or_default().to_string_lossy());
+        let beside = from.parent().map(|dir| files::save_as(dir, &name, "pdf", &body));
+        // 書き込めない所（添付を開いた一時の場所・見るだけの共有）にある PDF は、電子印の保存先に置く
+        let put = beside
+            .unwrap_or_else(|| Err(String::new()))
+            .or_else(|_| files::save_as(&self.ctx.folder(Folder::Stamp), &name, "pdf", &body))?;
+        Ok(put.display().to_string())
+    }
+
+    fn reveal(&self, file: &Path) -> Res<()> {
+        if !file.is_file() {
+            return Err(format!("ファイルがありません（{}）", file.display()));
+        }
+        explore(file)
     }
 
     fn open_folder(&self, which: Folder) -> Res<()> {
@@ -294,6 +356,10 @@ impl Backend for Real {
     fn order_delay(&self) -> Res<Value> {
         self.ctx.fleet.delay()?;
         Ok(self.ctx.fleet.status())
+    }
+
+    fn show(&self) {
+        send(Cmd::Show);
     }
 
     fn quit(&self) {

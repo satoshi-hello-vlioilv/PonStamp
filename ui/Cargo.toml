@@ -1,6 +1,6 @@
 [package]
 name = "ponstamp-ui"
-version = "2.2.0"
+version = "2.8.0"
 description = "PonStamp（画面キャプチャと電子印）の画面（GPUI）"
 edition = "2021"
 rust-version = "1.100"
@@ -36,13 +36,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
 # 画面を写す（src/exe/screen.rs）・どこでも効くキー（hotkeys.rs）・窓を出す・隠す（winctl.rs）・ショートカット（lnk.rs）・クリップボード（clip.rs）・Windows 起動時の常駐（autostart.rs）・
-# プロセスを待つ・探す・終わらせる（proc.rs）・右クリックのメニュー（shellmenu.rs）・通知領域（tray.rs）。
+# 文字の読み取り（src/ocr.rs）・プロセスを待つ・探す・終わらせる（proc.rs）・右クリックのメニュー（shellmenu.rs）・通知領域（tray.rs）。
 # windows の版は GPUI が使っている物に合わせる
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
   "Win32_Foundation", "Win32_System_Threading", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem",
   "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_Graphics_Gdi", "Win32_System_Registry",
   "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_Graphics_Dwm",
+  "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams",
 ] }
 raw-window-handle = "0.6"
 tray-icon = { version = "0.21", default-features = false }

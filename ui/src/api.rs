@@ -5,8 +5,11 @@
 
 use gpui::{App, Context, Global, Task};
 pub use ps_core::fleet::Order;
+use ps_core::shot::text::Word;
 use serde_json::{Map, Value};
+use std::path::Path;
 use std::sync::Arc;
+use tiny_skia::Pixmap;
 
 pub type Res<T> = Result<T, String>;
 
@@ -62,11 +65,22 @@ pub trait Backend: Send + Sync + 'static {
     fn save_last(&self, value: Value) -> Res<()>;
     fn save_presets(&self, value: Value) -> Res<()>;
     fn set_settings(&self, patch: Map<String, Value>) -> Res<Value>;
-    /// PNG で保存する（PNG は解像度つき）。→ 保存したファイルの場所
-    fn save_png(&self, png: Vec<u8>, name: &str, dpi: u32, to: Folder) -> Res<String>;
-    /// 画像をクリップボードへ。→ 窓が置いたか（false なら画面が自分の仕組みで置く）
-    fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<bool>;
+    /// PNG で保存する（PNG は解像度つき）。name が無ければ、設定の「名前の決まり」で付ける。→ 保存したファイルの場所
+    fn save_png(&self, png: Vec<u8>, name: Option<&str>, dpi: u32, to: Folder) -> Res<String>;
+    /// 撮った画像を次に保存するときの名前（いまの決まりと、保存先にある物から）。
+    fn next_name(&self) -> Res<String>;
+    /// 画像をクリップボードへ。→ 窓が置いたなら、その中身の番号（None なら画面が自分の仕組みで置く）
+    fn copy_png(&self, png: Vec<u8>, dpi: u32) -> Res<Option<u32>>;
+    /// 画像に写っている字を読む（この PC の中だけで。Windows に入っている読み取り）。
+    fn read_text(&self, image: &Pixmap) -> Res<Vec<Word>>;
+    /// 撮ったときに自動で置いた物を片付ける: クリップボード（copied の番号のままなら空にする。ほかの物をコピーしていれば触らない）と、
+    /// 自動で保存したファイル。
+    fn discard(&self, copied: Option<u32>, file: Option<&str>) -> Res<()>;
     fn open_folder(&self, which: Folder) -> Res<()>;
+    /// 印を押した PDF を、元の PDF（from）の隣に別の名前で保存する（隣に置けなければ、電子印の保存先に）。→ 保存したファイルの場所
+    fn save_pdf(&self, from: &Path, body: Vec<u8>) -> Res<String>;
+    /// 保存したファイルの場所を、OS のフォルダの窓で見せる（Windows では、そのファイルを選んだ形で）。
+    fn reveal(&self, file: &Path) -> Res<()>;
     /// 画面を撮る（この窓を隠し、delay 秒待ってから写す）。撮れた物は窓が `MainView::take_shot` へ渡す。
     fn capture(&self, take: Take, delay: u64) -> Res<()>;
     /// ショートカットキーを休ませる（設定で新しい組み合わせを打つ間、押したキーが撮影に取られないように）。
@@ -112,6 +126,8 @@ pub trait Backend: Send + Sync + 'static {
     fn order_recheck(&self) -> Res<()>;
     /// 更新の指示を 1 回だけ 5 分延ばす → いまの自分の様子。
     fn order_delay(&self) -> Res<Value>;
+    /// 窓を前に出す（手前に留めた画像の「書き込む」）。
+    fn show(&self);
     /// アプリを終える。
     fn quit(&self);
     /// 画面の右下に小さな知らせを出す（窓が隠れていても見える）。

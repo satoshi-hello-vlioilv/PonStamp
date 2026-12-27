@@ -34,9 +34,9 @@ fn main() {
             continue;
         }
         let apart = SEPARATE.contains(&name);
-        // 知らせの札は、札の大きさの窓
-        let card = [ps_ui::card::CARD];
-        for &(w, h) in if name == "card" { &card[..] } else { &sizes[..] } {
+        // 札・留めた画像は、決まった大きさの窓
+        let fixed = ps_ui::scenes::fixed(name).map(|s| vec![s]);
+        for &(w, h) in fixed.as_ref().unwrap_or(&sizes) {
             let ts = Arc::new(gpui_wgpu::CosmicTextSystem::new(&font));
             let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(ps_ui::Assets), gpui_platform::current_headless_renderer);
             let version = env!("CARGO_PKG_VERSION");

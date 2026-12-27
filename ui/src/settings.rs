@@ -4,11 +4,12 @@
 use crate::api::Folder;
 use crate::shell::{Dialog, MainView};
 use crate::theme::{fs, mono_font, pal, u};
-use crate::widgets::{btn_primary_small, btn_quiet, btn_small, hint, keycap, switch, tip};
+use crate::widgets::{btn_primary_small, btn_quiet, btn_small, hint, keycap, switch, tick, tip};
 use gpui::prelude::*;
 use gpui::{div, rgb, AnyElement, Context, Entity, FontWeight, IntoElement, KeyDownEvent, PathPromptOptions, Window};
 use gpui_component::input::{Input, InputEvent, InputState};
 use ps_core::hotkey::{Action, Hotkey, ACTIONS};
+use ps_core::naming::{Part, Rule};
 use ps_core::stamp::settings::DPIS;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -82,7 +83,7 @@ fn row(name: &str, ctl: Vec<AnyElement>) -> AnyElement {
 }
 
 fn line(children: Vec<AnyElement>) -> AnyElement {
-    div().flex().flex_wrap().items_center().gap(u(8.)).children(children).into_any_element()
+    div().flex().flex_wrap().items_center().min_h(u(32.)).gap(u(8.)).children(children).into_any_element()
 }
 
 /// 選ぶ窓の答えから、選んだ物（やめた・開けなかったなら None）。
@@ -98,6 +99,7 @@ impl MainView {
             (self.in_out.clone(), get("outputDir")),
             (self.in_capture.clone(), get("captureDir")),
             (self.in_source.clone(), get("updateSource")),
+            (self.in_head.clone(), self.shot_rule().head),
         ] {
             if input.read(cx).value().as_ref() != v {
                 input.update(cx, |st, cx| st.set_value(v, window, cx));
@@ -119,7 +121,7 @@ impl MainView {
         if v == self.st[which.key()].as_str().unwrap_or("") {
             return;
         }
-        self.put_settings([(which.key(), v)], "保存先を変えました", |_, _| {}, cx);
+        self.put_settings([(which.key(), v)], Some("保存先を変えました"), |me, cx| me.read_next_name(cx), cx);
     }
 
     // ---------- ショートカットキー
@@ -148,14 +150,14 @@ impl MainView {
     }
 
     fn set_hotkey(&mut self, which: &'static str, v: String, cx: &mut Context<Self>) {
-        self.put_settings([(which, v)], "ショートカットキーを変えました", |me, cx| me.sync_capture(cx), cx);
+        self.put_settings([(which, v)], Some("ショートカットキーを変えました"), |me, cx| me.sync_capture(cx), cx);
     }
 
-    /// 設定を書き、窓が覚えた値を画面の控えに写して知らせる。
+    /// 設定を書き、窓が覚えた値を画面の控えに写して知らせる（said が無ければ、変わったことが見て分かる物なので何も言わない）。
     fn put_settings<const N: usize>(
         &mut self,
         values: [(&'static str, String); N],
-        said: &'static str,
+        said: Option<&'static str>,
         then: fn(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) {
@@ -167,8 +169,11 @@ impl MainView {
                 for k in keys.into_iter().chain(["hotkeyProblems"]) {
                     me.st[k] = r[k].clone();
                 }
-                me.say(said, false, cx);
+                if let Some(t) = said {
+                    me.say(t, false, cx);
+                }
                 then(me, cx);
+                cx.notify();
             },
         );
     }
@@ -182,6 +187,12 @@ impl MainView {
             })
             .detach();
         }
+        cx.subscribe_in(&self.in_head, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_head(cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&self.in_pname, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) && this.dialog == Dialog::Name {
                 this.confirm_name(window, cx);
@@ -211,6 +222,7 @@ impl MainView {
             .gap(u(22.))
             .p(u(18.))
             .child(self.set_capture(cx))
+            .child(self.set_keep(cx))
             .child(self.set_output(cx))
             .child(self.set_startup(cx))
             .child(self.set_update_sec(cx))
@@ -238,7 +250,6 @@ impl MainView {
                 .into_any_element()],
         ));
         rows.extend(self.snip_key_row(cx));
-        rows.push(self.folder_row("保存先", Folder::Capture, cx));
         sec("画面キャプチャ", rows)
     }
 
@@ -370,6 +381,89 @@ impl MainView {
         }
     }
 
+    // ---------- 撮った画像の保存
+    fn set_keep(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.auto_save();
+        let knob = switch("setAutoSave", on, true).on_click(cx.listener(move |this, _, _, cx| this.set_auto_save(!on, cx)));
+        let rule = self.shot_rule();
+        let mut name = vec![
+            div().w(u(180.)).child(Input::new(&self.in_head)).into_any_element(),
+            div().text_size(u(fs::SM)).text_color(rgb(pal::MUTED)).child("＋").into_any_element(),
+        ];
+        name.extend(Part::ALL.map(|p| {
+            let mut next = rule.clone();
+            let can = next.toggle(p);
+            tick(format!("name-{}", p.label()), p.label(), rule.has(p))
+                .tooltip(tip(match (can, p) {
+                    (false, _) => "どれか 1 つは付けます（同じ名前にならないように）",
+                    (_, Part::Count) => "001 から、保存先にある番号の続きを付ける（日付も付けると、日ごとに 001 から）",
+                    _ => "撮った物を保存する日付・時刻を付ける",
+                }))
+                .when(can, |d| d.on_click(cx.listener(move |this, _, _, cx| this.set_shot_name(next.to_string(), cx))))
+                .into_any_element()
+        }));
+        let sample =
+            div().flex().items_baseline().gap(u(8.)).min_w_0().child(hint("次の名前").flex_none()).child(
+                div().min_w_0().truncate().text_size(u(fs::SM)).font_weight(FontWeight::BOLD).child(format!("{}.png", self.next_name)),
+            );
+        sec(
+            "撮った画像の保存",
+            vec![
+                row(
+                    "自動で保存",
+                    vec![
+                        line(vec![
+                            knob.into_any_element(),
+                            div().text_size(u(fs::SM)).child("撮ったら、コピーと一緒に保存する").into_any_element(),
+                        ]),
+                        hint(if on {
+                            "撮り損ねは、撮った直後に右下に出るお知らせのごみ箱で、ファイルごと消せます。"
+                        } else {
+                            "いまはコピーだけです。残す物は「保存」を押すと、下の名前と保存先で保存します。"
+                        })
+                        .into_any_element(),
+                    ],
+                ),
+                row("名前", vec![line(name), sample.into_any_element()]),
+                self.folder_row("保存先", Folder::Capture, cx),
+            ],
+        )
+    }
+
+    fn shot_rule(&self) -> Rule {
+        Rule::of(self.st["captureName"].as_str().unwrap_or(""))
+    }
+
+    pub fn set_auto_save(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.put_settings([("autoSave", if on { "on" } else { "" }.into())], None, |_, _| {}, cx);
+    }
+
+    pub fn set_shot_name(&mut self, rule: String, cx: &mut Context<Self>) {
+        self.put_settings([("captureName", rule)], None, |me, cx| me.read_next_name(cx), cx);
+    }
+
+    /// 先頭の字の入力が確定したとき。
+    fn commit_head(&mut self, cx: &mut Context<Self>) {
+        let mut rule = self.shot_rule();
+        let head = self.in_head.read(cx).value().trim().to_string();
+        if head != rule.head {
+            rule.head = head;
+            self.set_shot_name(rule.to_string(), cx);
+        }
+    }
+
+    /// 次に保存する名前を、窓に尋ねる（連番は保存先にある物で決まる）。
+    pub(crate) fn read_next_name(&mut self, cx: &mut Context<Self>) {
+        self.act(
+            cx,
+            |b| b.next_name(),
+            |me, name, cx| {
+                me.next_name = name;
+                cx.notify();
+            },
+        );
+    }
+
     // ---------- 電子印
     fn set_output(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let dpi = self.s.dpi;
@@ -402,7 +496,11 @@ impl MainView {
                 self.folder_row("保存先", Folder::Stamp, cx),
                 row(
                     "解像度",
-                    vec![dpis.into_any_element(), hint("貼り付け先では、どの解像度でも決めた大きさ（mm）で貼られます。高いほど拡大してもきれいで、ファイルは大きくなります。").into_any_element()],
+                    vec![
+                        dpis.into_any_element(),
+                        hint("どれを選んでも、貼る大きさ（mm）は同じです。高いほど拡大してもきれいで、ファイルは大きくなります。")
+                            .into_any_element(),
+                    ],
                 ),
             ],
         )
@@ -553,7 +651,7 @@ impl MainView {
 
     fn save_source(&mut self, cx: &mut Context<Self>) {
         let v = self.in_source.read(cx).value().to_string();
-        self.put_settings([("updateSource", v)], "更新の置き場を変えました。いま確かめています", |_, _| {}, cx);
+        self.put_settings([("updateSource", v)], Some("更新の置き場を変えました。いま確かめています"), |_, _| {}, cx);
     }
 
     // ---------- 配布

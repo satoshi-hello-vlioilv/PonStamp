@@ -6,15 +6,21 @@ use ps_core::access::{self, Role, Table};
 use ps_core::distribute::Who;
 use ps_core::fleet;
 use ps_core::hotkey::ACTIONS;
+use ps_core::naming::{self, Rule};
 use ps_core::paths::now_text;
+use ps_core::shot::text::Word;
 use ps_core::shot::{Area, Screen};
 use ps_core::stamp::FontBook;
 use serde_json::{json, Map, Value};
+use std::cell::RefCell;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tiny_skia::{FillRule, Paint, Pixmap, Rect, Transform};
 
 pub struct Demo {
     state: Mutex<Value>,
+    /// 保存した名前（拡張子なし）
+    pub files: Mutex<Vec<String>>,
     shared: Mutex<Shared>,
 }
 
@@ -34,6 +40,7 @@ impl Demo {
             "updateSource": "\\\\fs01\\共有\\Releases",
             "updateSourceUsed": "\\\\fs01\\共有\\Releases",
             "releaseFolder": "", "versionsFolder": "",
+            "captureName": naming::DEFAULT, "autoSave": "",
             "autostart": {"on": true, "can": true},
             "snipKey": {"can": true, "on": false, "chosen": false},
             "info": {"shell": "gpui", "name": "PonStamp", "version": version, "installed": true, "root": "C:\\Users\\yamada\\AppData\\Local\\PonStamp"},
@@ -45,7 +52,7 @@ impl Demo {
         for a in &ACTIONS {
             state[a.key] = json!(a.default);
         }
-        Demo { state: Mutex::new(state), shared: Mutex::new(Shared::new(version)) }
+        Demo { state: Mutex::new(state), files: Mutex::default(), shared: Mutex::new(Shared::new(version)) }
     }
 
     /// 初めて開いた PC（登録した印なし・ショートカットを尋ねる）。
@@ -195,12 +202,38 @@ impl Backend for Demo {
         }
         Ok(s.clone())
     }
-    fn save_png(&self, _png: Vec<u8>, name: &str, _dpi: u32, to: Folder) -> Res<String> {
-        let dir = self.state.lock().unwrap()[to.key()].as_str().unwrap_or("").to_string();
-        Ok(format!("{dir}\\{name}.png"))
+    fn save_png(&self, _png: Vec<u8>, name: Option<&str>, _dpi: u32, to: Folder) -> Res<String> {
+        let name = name.map_or_else(|| self.next_name(), |n| Ok(n.into()))?;
+        self.files.lock().unwrap().push(name.clone());
+        Ok(format!("{}\\{name}.png", self.state.lock().unwrap()[to.key()].as_str().unwrap_or("")))
     }
-    fn copy_png(&self, _png: Vec<u8>, _dpi: u32) -> Res<bool> {
-        Ok(true)
+    fn save_pdf(&self, from: &Path, _body: Vec<u8>) -> Res<String> {
+        let name = format!("{}_印", from.file_stem().unwrap_or_default().to_string_lossy());
+        self.files.lock().unwrap().push(name.clone());
+        Ok(from.with_file_name(format!("{name}.pdf")).display().to_string())
+    }
+    fn reveal(&self, _file: &Path) -> Res<()> {
+        Ok(())
+    }
+    fn next_name(&self) -> Res<String> {
+        let rule = Rule::of(self.state.lock().unwrap()["captureName"].as_str().unwrap_or(""));
+        Ok(rule.name(fleet::now(), self.files.lock().unwrap().iter().map(String::as_str)))
+    }
+    fn copy_png(&self, _png: Vec<u8>, _dpi: u32) -> Res<Option<u32>> {
+        Ok(Some(1))
+    }
+    fn read_text(&self, image: &Pixmap) -> Res<Vec<Word>> {
+        // 撮影・試験で撮るのは、作り物の画面（1600×1000・1.25 倍）の全体か窓のどれか。大きさから、どこかを決める
+        let (screen, words) = draw(1600, 1000, 1.25);
+        let all = [screen.area()].into_iter().chain(screen.windows.iter().copied());
+        let from = all.into_iter().find(|a| (a.w, a.h) == (image.width() as i32, image.height() as i32));
+        Ok(from.map_or(vec![], |a| {
+            words.into_iter().filter(|w| w.area.clip(a) == Some(w.area)).map(|w| Word { area: w.area.moved(-a.x, -a.y), ..w }).collect()
+        }))
+    }
+    fn discard(&self, _copied: Option<u32>, file: Option<&str>) -> Res<()> {
+        self.files.lock().unwrap().retain(|n| file.is_none_or(|f| !f.ends_with(&format!("\\{n}.png"))));
+        Ok(())
     }
     fn open_folder(&self, _which: Folder) -> Res<()> {
         Ok(())
@@ -336,12 +369,19 @@ impl Backend for Demo {
         s["me"]["update"]["delayed"] = json!(true);
         Ok(s["me"].clone())
     }
+    fn show(&self) {}
     fn quit(&self) {}
     fn notify(&self, _text: &str) {}
 }
 
 /// 作り物の画面（w×h 画素）: 表計算の窓の上に、会話の窓が重なっている。撮影の道具と、画面を写せない OS の試しが使う。
 pub fn screen(w: u32, h: u32, scale: f32) -> Screen {
+    draw(w, h, scale).0
+}
+
+/// 作り物の画面と、書いてある字の場所。
+fn draw(w: u32, h: u32, scale: f32) -> (Screen, Vec<Word>) {
+    let words = RefCell::new(vec![]);
     let mut pm = Pixmap::new(w, h).expect("画面の大きさ");
     pm.fill(tiny_skia::Color::from_rgba8(38, 78, 112, 255));
     let k = scale;
@@ -361,6 +401,21 @@ pub fn screen(w: u32, h: u32, scale: f32) -> Screen {
             let mut p = Paint::default();
             p.set_color_rgba8((color >> 16) as u8, (color >> 8) as u8, color as u8, 255);
             pm.fill_path(&path, &p, FillRule::Winding, Transform::from_translate(x, y).pre_scale(s, s), None);
+            // 読み取りの答えと同じく、日本語は 1 字ずつ、英数字は続く所を 1 語に分ける
+            let i = |v: f32| v.round() as i32;
+            let mut from = 0;
+            let ends = text.char_indices().filter_map(|(n, c)| {
+                let next = n + c.len_utf8();
+                let split = text[next..].chars().next().is_none_or(|d| !c.is_ascii_graphic() || !d.is_ascii_graphic());
+                split.then_some(next)
+            });
+            for end in ends {
+                let (left, word) = (chain.advance_of(&text[..from]), &text[from..end]);
+                from = end;
+                let Some(b) = chain.path_of(word).map(|p| p.bounds()) else { continue };
+                let area = Area { x: i(x + (left + b.left()) * s), y: i(y - 13.0 * k), w: i(b.width() * s), h: i(16.0 * k) };
+                words.borrow_mut().push(Word { text: word.into(), area });
+            }
         }
     };
     // 表計算の窓
@@ -395,10 +450,11 @@ pub fn screen(w: u32, h: u32, scale: f32) -> Screen {
     }
     // 会話の窓
     let (tx, ty, tw, th) = (fw * 0.56, fh * 0.3, fw * 0.36, fh * 0.52);
+    words.borrow_mut().retain(|w| w.area.x as f32 + (w.area.w as f32) < tx || (w.area.y as f32) < ty); // 上の窓に隠れる字
     rect(&mut pm, tx - 2.0, ty - 2.0, tw + 4.0, th + 4.0, 0x8b97a6);
     rect(&mut pm, tx, ty, tw, th, 0xf6f7fb);
     rect(&mut pm, tx, ty, tw, 34.0 * k, 0x4a55a8);
-    for (i, right) in [false, true, false].into_iter().enumerate() {
+    for (i, right) in [false, true, false, false].into_iter().enumerate() {
         let bx = if right { tx + tw * 0.34 } else { tx + 16.0 * k };
         rect(&mut pm, bx, ty + (54.0 + 74.0 * i as f32) * k, tw * 0.6, 56.0 * k, if right { 0xdfe6ff } else { 0xffffff });
     }
@@ -408,7 +464,25 @@ pub fn screen(w: u32, h: u32, scale: f32) -> Screen {
     say(&mut pm, tx + 28.0 * k, ty + 87.0 * k, 0x1d2330, "見積の確認をお願いします");
     say(&mut pm, tx + tw * 0.34 + 12.0 * k, ty + 161.0 * k, 0x1d2330, "はい、午後に見ます");
     say(&mut pm, tx + 28.0 * k, ty + 235.0 * k, 0x1d2330, "納期は 1月15日です");
+    say(&mut pm, tx + 28.0 * k, ty + 309.0 * k, 0x1d2330, "佐藤 090-1234-5678 / s.sato@example.co.jp");
     let area = |x: f32, y: f32, w: f32, h: f32| Area { x: x as i32, y: y as i32, w: w as i32, h: h as i32 };
     let windows = [area(tx, ty, tw, th), area(sx, sy, sw, sh)].into_iter().filter_map(|a| a.clip(whole)).collect();
-    Screen { x: 0, y: 0, scale, image: Arc::new(pm), windows, cursor: Some(((sx + sw * 0.3) as i32, (sy + sh * 0.5) as i32)) }
+    let cursor = Some(((sx + sw * 0.3) as i32, (sy + sh * 0.5) as i32));
+    (Screen { x: 0, y: 0, scale, image: Arc::new(pm), windows, cursor }, words.into_inner())
+}
+
+/// 作り物の窓を開く（試験用。描かずに動かす）。
+#[cfg(test)]
+pub(crate) fn headless(w: f32, h: f32) -> (gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
+    let ts = std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new(&crate::theme::ui_font()));
+    let mut cx = gpui::HeadlessAppContext::with_platform(ts, std::sync::Arc::new(crate::Assets), || Ok(None));
+    let win = cx
+        .open_window(gpui::size(gpui::px(w), gpui::px(h)), |window, cx| {
+            crate::init(cx);
+            crate::connect(cx, std::sync::Arc::new(Demo::new("2.1.0")));
+            crate::main_view(window, cx)
+        })
+        .expect("窓を作れません");
+    cx.run_until_parked();
+    (cx, win.into())
 }

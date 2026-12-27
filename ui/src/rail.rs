@@ -1,5 +1,6 @@
 //! 左の帯（登録した印）。札: 見本と名前を押すと呼び出す・「コピー」で登録した形のままコピー（Ctrl+1〜9）・「直す ▾」で名前・並べ替え・削除。
 
+use crate::icons::{icon, Ic};
 use crate::shell::{MainView, Metrics};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn_small, dismiss, float_below, menu_item, menu_list, tip};
@@ -61,7 +62,7 @@ impl MainView {
                 let more = div()
                     .relative()
                     .flex_none()
-                    .child(card_btn(format!("more-{i}"), "直す ▾").tooltip(tip("名前・並べ替え・削除")).on_click(cx.listener(
+                    .child(card_btn(format!("more-{i}"), "直す ▾").tooltip(tip("名前・並べ替え・消す")).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.menu = if this.menu == Some(i) { None } else { Some(i) };
                             cx.notify();
@@ -129,6 +130,15 @@ impl MainView {
                     .on_click(cx.listener(|this, _, window, cx| this.open_name_dialog(None, window, cx))),
             )
             .child(
+                btn_small(
+                    "btnPress",
+                    div().flex().items_center().gap(u(6.)).child(icon(Ic::FileText, 16.0, pal::ACCENT)).child("PDF に印を押す"),
+                )
+                .w_full()
+                .tooltip(tip("PDF を開いて、押したい所に印を押します"))
+                .on_click(cx.listener(|this, _, window, cx| this.go_press(window, cx))),
+            )
+            .child(
                 div()
                     .mt(u(8.))
                     .p(u(10.))
@@ -167,7 +177,7 @@ impl MainView {
             step("prev", "前へ", i == 0, -1),
             step("next", "後ろへ", last, 1),
             sep(),
-            menu_item(format!("pm-del-{i}"), "削除", false, true)
+            menu_item(format!("pm-del-{i}"), "消す", false, true)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     let next = presets::remove(&this.presets, i);
